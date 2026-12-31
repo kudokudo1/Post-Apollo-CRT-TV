@@ -19,6 +19,27 @@ Rectangle {
     property color plasticEdge: "#3D3746"
 
     property string pixelFont: "GohuFont 11 Nerd Font Mono"
+    property bool livePreview: false
+    property var controlState: null
+    property bool requestBusy: false
+    signal tabRequested(int tabId)
+    readonly property var tabs: livePreview && controlState?.available ? controlState.tabs : []
+    readonly property int activeTabIndex: tabs.findIndex(t=>t.id===controlState?.active)
+    readonly property int pageStart: activeTabIndex>=0 ? Math.floor(activeTabIndex/6)*6 : 0
+    readonly property var tabPage: tabs.slice(pageStart,pageStart+6)
+    readonly property var tabLabels: Array.from({length:6},(_,i)=>{
+        const t=tabPage[i];
+        return t ? String(t.number).padStart(2,"0") : "—";
+    })
+    function tabDialCenter() {
+        const c=tabDial.bodyCenter();
+        return tabDial.mapToItem(root,c.x,c.y);
+    }
+    function selectStep(delta) {
+        if(activeTabIndex<0 || tabs.length<2 || requestBusy)return;
+        const next=tabs[(activeTabIndex+delta+tabs.length)%tabs.length];
+        if(next)tabRequested(next.id);
+    }
 
     // ========================================================
     // CHANNEL DIAL
@@ -30,6 +51,11 @@ Rectangle {
         required property string title
         required property var labels
         required property int selectedIndex
+        property bool interactive: false
+        property int availableSlots: labels.length
+        signal detentRequested(int index)
+        signal stepRequested(int delta)
+        function bodyCenter() {return dialBody.mapToItem(dialRoot,dialBody.width/2,dialBody.height/2);}
 
         width: 154
         height: 136
@@ -155,7 +181,8 @@ Rectangle {
 
                             text: dialRoot.labels[index]
 
-                            color: index === dialRoot.selectedIndex ? root.orange : root.cyan
+                            color: index === dialRoot.selectedIndex ? root.orange
+                                : index < dialRoot.availableSlots ? root.cyan : root.cyanDim
 
                             font {
                                 family: root.pixelFont
@@ -182,7 +209,8 @@ Rectangle {
 
                         transformOrigin: Item.Center
 
-                        rotation: dialRoot.angleForIndex(dialRoot.selectedIndex, dialRoot.labels.length)
+                        rotation: dialRoot.angleForIndex(Math.max(0,dialRoot.selectedIndex), dialRoot.labels.length)
+                        opacity: dialRoot.selectedIndex >= 0 ? 1 : 0.4
 
                         Rectangle {
                             x: 2
@@ -224,6 +252,30 @@ Rectangle {
                         border {
                             width: 1
                             color: "#A0B2B7"
+                        }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: dialRoot.interactive
+                        hoverEnabled: enabled
+                        acceptedButtons: Qt.LeftButton
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        containmentMask: QtObject {
+                            function contains(p: point): bool {
+                                return Math.hypot(p.x-dialBody.width/2,p.y-dialBody.height/2)<=dialBody.width/2;
+                            }
+                        }
+                        onClicked: mouse => {
+                            const x=mouse.x-width/2, y=mouse.y-height/2;
+                            if(Math.hypot(x,y)<9)return;
+                            const a=(Math.atan2(y,x)+Math.PI/2+2*Math.PI)%(2*Math.PI);
+                            const index=Math.round(a*dialRoot.labels.length/(2*Math.PI))%dialRoot.labels.length;
+                            if(index<dialRoot.availableSlots)dialRoot.detentRequested(index);
+                        }
+                        onWheel: wheel => {
+                            const d=wheel.angleDelta.y || wheel.pixelDelta.y;
+                            wheel.accepted=d!==0;
+                            if(d)dialRoot.stepRequested(d<0 ? 1 : -1);
                         }
                     }
                 }
@@ -433,17 +485,26 @@ Rectangle {
             ChannelDial {
                 title: "SESSION"
 
-                labels: ["12", "01", "02", "03", "04", "09", "10", "11"]
-
-                selectedIndex: 3
+                labels: root.livePreview
+                    ? [root.controlState?.available ? "01" : "—","—","—","—","—","—","—","—"]
+                    : ["12", "01", "02", "03", "04", "09", "10", "11"]
+                selectedIndex: root.livePreview ? (root.controlState?.available ? 0 : -1) : 3
+                availableSlots: root.livePreview ? (root.controlState?.available ? 1 : 0) : labels.length
             }
 
             ChannelDial {
+                id: tabDial
                 title: "TAB"
-
-                labels: ["06", "01", "02", "03", "04", "05"]
-
-                selectedIndex: 2
+                labels: root.livePreview ? root.tabLabels : ["06", "01", "02", "03", "04", "05"]
+                selectedIndex: root.livePreview
+                    ? (root.activeTabIndex>=0 ? root.activeTabIndex-root.pageStart : -1) : 2
+                availableSlots: root.livePreview ? root.tabPage.length : labels.length
+                interactive: root.livePreview && root.tabs.length>1 && !root.requestBusy
+                onDetentRequested: index => {
+                    const t=root.tabPage[index];
+                    if(t)root.tabRequested(t.id);
+                }
+                onStepRequested: delta => root.selectStep(delta)
             }
 
             TuningSlider {

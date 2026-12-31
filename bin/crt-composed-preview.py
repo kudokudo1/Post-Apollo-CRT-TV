@@ -14,6 +14,8 @@ import subprocess
 import tempfile
 import time
 
+from crt_zellij_control import PrivateZellij, empty
+
 ROOT = Path(__file__).resolve().parent.parent
 WIDTH, HEIGHT = 1390, 830
 TOKEN = re.compile(r"[0-9a-f]{16}")
@@ -176,15 +178,37 @@ def stop_child(child):
         child.kill()
         child.wait(timeout=3)
 
-def close_preview(token):
+def request_preview(token, request):
     path=endpoint(token)
     s=path.lstat()
     if not stat.S_ISSOCK(s.st_mode) or s.st_uid!=UID:
         raise RuntimeError("Not an owned preview close endpoint")
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
-        conn.settimeout(2)
-        conn.connect(str(path)); conn.sendall(b"close\n")
-        if conn.recv(16)!=b"ok\n": raise RuntimeError("Preview close refused")
+        conn.settimeout(5 if request!=b"close\n" else 3)
+        conn.connect(str(path)); conn.sendall(request)
+        result=bytearray()
+        while b"\n" not in result:
+            piece=conn.recv(4096)
+            if not piece: break
+            result.extend(piece)
+            if len(result)>32768: raise RuntimeError("Oversized preview response")
+        return bytes(result)
+
+def close_preview(token):
+    if request_preview(token,b"close\n")!=b"ok\n":
+        raise RuntimeError("Preview close refused")
+
+def control_preview(token,target=None,expected=None):
+    req=b"state\n" if target is None else f"select {target} {expected}\n".encode("ascii")
+    try:
+        reply=json.loads(request_preview(token,req))
+        if reply.get("kind")!="crt-zellij-state": raise ValueError()
+        allowed={"kind","version","available","reason","session","tabs","active","panes","fullscreen","sync","floating"}
+        if set(reply)!=allowed or any(not isinstance(t,dict) or set(t)!={"id","number"} for t in reply["tabs"]):
+            raise ValueError()
+        return reply
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError):
+        return empty()
 
 def launch():
     # No import/use of live terminal state, shell histories, or existing session
@@ -210,7 +234,7 @@ def launch():
             env.pop(key,None)
     marker=state/"kitty-size-pending"
     marker.touch(mode=0o600,exist_ok=False)
-    env.update(PA_CRT_GEOMETRY_STATE=str(state),HOME=str(home),XDG_CONFIG_HOME=str(home/"config"),
+    env.update(PA_CRT_PREVIEW_SCRIPT=str(Path(__file__).resolve()),PA_CRT_GEOMETRY_STATE=str(state),HOME=str(home),XDG_CONFIG_HOME=str(home/"config"),
                XDG_DATA_HOME=str(home/"data"),XDG_CACHE_HOME=str(home/"cache"),
                ZELLIJ_SOCKET_DIR=str(zsock),PA_CRT_PILOT_TOKEN=token,
                SHELL="/usr/bin/bash",HISTFILE="/dev/null")
@@ -263,16 +287,46 @@ def launch():
             print("CRT preview only. Independent windows; do not drag or resize yet.",flush=True)
             print(f"Close either preview window, Ctrl+C in the launch terminal, or run:\n  python3 {__file__} --close {token}",flush=True)
             print(f"Private preview home retained on exit: {home}",flush=True)
-            # Idle checks are process handles only: no recurring tree polling,
-            # geometry following or background compositor writes.
+            # One bounded state/selection owner for the existing private session.
+            # The QML preview requests only while its controls are visible; no
+            # recurring compositor geometry polling or background writes.
+            zowner=PrivateZellij(zellij,name,env,home,state,term)
+            try:
+                subprocess.check_output([q,"ipc","--pid",str(qs.pid),"call",
+                    "crtPreviewGeometry","activate",token],env=env,cwd=home,
+                    stderr=subprocess.DEVNULL,timeout=2)
+            except (OSError,subprocess.SubprocessError):
+                print("CRT controls unavailable; terminal still owns input.",flush=True)
             while qs.poll() is None and term.poll() is None:
                 try: conn,_=control.accept()
                 except socket.timeout: continue
                 with conn:
-                    conn.settimeout(.5)
-                    if conn.recv(32)==b"close\n":
-                        conn.sendall(b"ok\n")
-                        break
+                    try:
+                        conn.settimeout(.5)
+                        req=bytearray()
+                        while b"\n" not in req and len(req)<64:
+                            part=conn.recv(64-len(req))
+                            if not part:break
+                            req.extend(part)
+                        if req==b"close\n":
+                            conn.sendall(b"ok\n")
+                            break
+                        if req==b"state\n":
+                            result=zowner.state()
+                        else:
+                            match=re.fullmatch(rb"select ([0-9]{1,10}) ([0-9]{1,10})\n",req)
+                            result=(zowner.select(int(match[1]),int(match[2])) if match else empty("REFUSED"))
+                            # Deliberate exact dial selection returns keyboard
+                            # focus to its own Kitty only on this workspace.
+                            if (match and result.get("available") and result.get("reason")=="READY"
+                                    and result.get("active")==int(match[1]) and focused()["name"]==workspace
+                                    and exact(term,"app_id",app,workspace,term_id) is not None):
+                                command(f"[con_id={term_id}] focus")
+                        conn.sendall(json.dumps(result,separators=(",",":")).encode("ascii")+b"\n")
+                    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+                        # A disconnected/slow local requester must not close
+                        # the separately owned native terminal.
+                        continue
     finally:
         # Exact subprocess handles, and only the newly named session in its
         # isolated socket namespace. Never pkill or attach to a daily session.
@@ -292,9 +346,19 @@ def launch():
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--close",metavar="TOKEN")
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument("--close",metavar="TOKEN")
+    modes.add_argument("--state",metavar="TOKEN")
+    modes.add_argument("--select-tab",nargs=3,metavar=("TOKEN","TAB_ID","EXPECTED_ACTIVE_ID"))
     args=parser.parse_args()
     if args.close: close_preview(args.close)
+    elif args.state: print(json.dumps(control_preview(args.state)))
+    elif args.select_tab:
+        token,target,expected=args.select_tab
+        if not target.isdecimal() or not expected.isdecimal() or len(target)>10 or len(expected)>10:
+            print(json.dumps(empty("REFUSED")))
+        else:
+            print(json.dumps(control_preview(token,int(target),int(expected))))
     else:
         def interrupted(_sig, _frame):
             raise KeyboardInterrupt
