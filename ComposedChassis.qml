@@ -28,13 +28,15 @@ ShellRoot {
                 if (token !== Quickshell.env("PA_CRT_PILOT_TOKEN")) return "";
                 return JSON.stringify({width: host.width, height: host.height,
                     x: host.borderThickness, y: host.borderThickness,
-                    apertureWidth: host.apertureWidth, apertureHeight: host.apertureHeight});
+                    apertureWidth: host.apertureWidth, apertureHeight: host.apertureHeight,
+                    deckWidth: deck.width, deckHeight: deck.height,
+                    controlScale: deck.controlScale, controlsClear: deck.fittedControlsClear});
             }
         }
 
         // Bezel is decorative as in the original four passive windows. Only
-        // the existing two physical panels receive pointer input; the glass,
-        // bezel and unused lower-right corner stay click-through.
+        // the existing two physical panels receive pointer input. The glass
+        // and bezel stay click-through; the full lower plastic is the deck.
         mask: Region {
             item: side
             Region { item: deck; intersection: Intersection.Combine }
@@ -69,7 +71,11 @@ ShellRoot {
         ReceiverDeck {
             id: deck
             x: 0; y: host.frameHeight
-            width: host.frameWidth; height: host.deckHeight
+            // The lower receiver is a single full-width chassis, including
+            // the base beneath the right-hand control column. Its existing
+            // hardware stays at the same capped physical controlScale.
+            width: host.width; height: host.deckHeight
+            fittedFullWidthLayout: true
         }
     }
 }

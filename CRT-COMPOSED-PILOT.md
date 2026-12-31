@@ -4,7 +4,8 @@ The September CRT TV's `SidePanel`, `ReceiverDeck` and four `TvBezel` pieces
 now mount in one candidate `ComposedChassis.qml` native window. The art itself
 is unchanged. A transparent screen aperture belongs to an actual independent
 Kitty XDG window; the only QML input region is the existing deck and side panel.
-The four bezels and unused bottom-right space remain click-through. The panel
+The four bezels remain click-through. The lower receiver spans the full
+chassis width beneath the side panel, with its existing controls and plastic. The panel
 readouts/controls are the original visual prototypes, not live Zellij state.
 
 ## Evidence and limits
@@ -90,3 +91,10 @@ the preview declares success. The receipt watcher stops after startup; there
 is no ongoing geometry follower. Scope remains the uniquely owned disposable
 workspace and exact subprocess handles. This is not atomic pair drag/resize
 or proof of arbitrary user SwayPX scene behavior.
+
+The 220px lower receiver now extends continuously beneath the side control
+column to the same far-right chassis edge. Its original buttons, dial, panel
+material and full-size control scale remain unchanged; the matching full-width
+receiver layout distributes the four original button docks across its actual
+space without occluded keys. The legacy standalone deck does not opt in. The
+screen aperture and 210px side column remain unchanged.

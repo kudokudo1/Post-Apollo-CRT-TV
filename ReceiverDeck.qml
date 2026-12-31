@@ -34,7 +34,16 @@ Rectangle {
 
     // Scale only the physical button/switch controls when the deck gets smaller.
     // Power, MODE dial, and the top receiver geometry stay at their normal size.
-    property real controlScale: Math.max(0.55, Math.min(1.0, width / 1180, height / 220))
+    // The composed full-width receiver can fit the existing four physical
+    // docks without overlap. Legacy standalone placement remains unchanged.
+    property bool fittedFullWidthLayout: false
+    property real controlScale: Math.max(0.55, Math.min(1.0, width / 1180, height / 220,
+        fittedFullWidthLayout ? (width - 328) / 1046 : 1.0))
+    readonly property bool fittedControlsClear: fittedFullWidthLayout
+        && editDock.x >= 0 && windowDock.x + 0.01 >= editDock.x + editDock.width
+        && utilityButtonDock.x + 0.01 >= windowDock.x + windowDock.width
+        && optionDock.x + 0.01 >= utilityButtonDock.x + utilityButtonDock.width
+        && optionDock.x + optionDock.width <= buttonArea.width + 0.01
 
     // Lift the lower hardware slightly into the faceplate instead of hugging the bottom edge.
     property real controlLift: 12
@@ -1800,6 +1809,8 @@ Rectangle {
             }
 
             height: 82 * root.controlScale
+            // Same physical dock widths, using the actual available rail.
+            readonly property real fittedGap: Math.max(0, (width - 936 * root.controlScale) / 3)
 
             // =================================================
             // NEW / CLOSE
@@ -1812,7 +1823,7 @@ Rectangle {
                     left: parent.left
                     bottom: parent.bottom
 
-                    leftMargin: 42 * root.controlScale
+                    leftMargin: root.fittedFullWidthLayout ? 0 : 42 * root.controlScale
                 }
 
                 width: 212 * root.controlScale
@@ -1861,12 +1872,10 @@ Rectangle {
             Rectangle {
                 id: windowDock
 
-                anchors {
-                    horizontalCenter: parent.horizontalCenter
-                    verticalCenter: parent.verticalCenter
-
-                    horizontalCenterOffset: -275 * root.controlScale
-                }
+                anchors.verticalCenter: parent.verticalCenter
+                x: root.fittedFullWidthLayout
+                    ? editDock.x + editDock.width + buttonArea.fittedGap
+                    : (parent.width - width) / 2  - 275 * root.controlScale
 
                 width: 322 * root.controlScale
                 height: 82 * root.controlScale
@@ -1919,12 +1928,10 @@ Rectangle {
             Rectangle {
                 id: utilityButtonDock
 
-                anchors {
-                    horizontalCenter: parent.horizontalCenter
-                    verticalCenter: parent.verticalCenter
-
-                    horizontalCenterOffset: 275 * root.controlScale
-                }
+                anchors.verticalCenter: parent.verticalCenter
+                x: root.fittedFullWidthLayout
+                    ? windowDock.x + windowDock.width + buttonArea.fittedGap
+                    : (parent.width - width) / 2  + 275 * root.controlScale
 
                 width: 298 * root.controlScale
                 height: 82 * root.controlScale
@@ -1981,7 +1988,7 @@ Rectangle {
                     right: parent.right
                     bottom: parent.bottom
 
-                    rightMargin: 30 * root.controlScale
+                    rightMargin: root.fittedFullWidthLayout ? 0 : 30 * root.controlScale
                 }
 
                 width: 104 * root.controlScale
