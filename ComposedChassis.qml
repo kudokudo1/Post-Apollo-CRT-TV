@@ -8,7 +8,7 @@ import QtQuick
 ShellRoot {
     FloatingWindow {
         id: host
-        title: "Post-Apollo CRT Pilot " + Quickshell.env("PA_CRT_PILOT_TOKEN")
+        title: (Quickshell.env("PA_CRT_DAILY") === "1" ? "Post Apollo CRT " : "Post-Apollo CRT Pilot ") + Quickshell.env("PA_CRT_PILOT_TOKEN")
         visible: true
         implicitWidth: 1390
         implicitHeight: 830
@@ -30,7 +30,7 @@ ShellRoot {
         IpcHandler {
             target: "crtPreviewGeometry"
             function activate(token: string): bool {
-                if (token !== previewControls.token) return false;
+                if (Quickshell.env("PA_CRT_DAILY") === "1" || token !== previewControls.token) return false;
                 previewControls.admitted=true;
                 return true;
             }
@@ -95,6 +95,7 @@ ShellRoot {
             width: host.width; height: host.deckHeight
             fittedFullWidthLayout: true
             livePreview: true
+            dailyControlUnavailable: Quickshell.env("PA_CRT_DAILY") === "1"
             controlState: previewControls.state
         }
     }

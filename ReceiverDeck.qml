@@ -32,6 +32,7 @@ Rectangle {
 
     property string pixelFont: "GohuFont 11 Nerd Font Mono"
     property bool livePreview: false
+    property bool dailyControlUnavailable: false
     property var controlState: null
     readonly property bool controlReady: livePreview && controlState?.available === true
     readonly property var activeTab: controlReady ? controlState.tabs.find(t=>t.id===controlState.active) : null
@@ -1034,7 +1035,7 @@ Rectangle {
                         color: root.livePreview && !root.controlReady ? root.cyanDim : root.green
                     }
                     Text {
-                        text: root.livePreview ? (root.controlReady ? "ZELLIJ" : "OFFLINE") : "ZELLIJ"
+                        text: root.livePreview ? (root.controlReady ? "ZELLIJ" : root.dailyControlUnavailable ? "MANUAL" : "OFFLINE") : "ZELLIJ"
                         color: root.livePreview && !root.controlReady ? root.cyanDim : root.green
                         font {
                             family: root.pixelFont
