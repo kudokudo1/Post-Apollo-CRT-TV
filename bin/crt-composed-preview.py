@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Explicit disposable CRT preview; no default-app or compositor config edits."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+WIDTH, HEIGHT = 1390, 830
+TOKEN = re.compile(r"[0-9a-f]{16}")
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent"))
+SOCK = os.environ.get("SWAYSOCK")
+UID = os.getuid()
+
+def own_dir(p):
+    s = p.stat()
+    return stat.S_ISDIR(s.st_mode) and s.st_uid == UID
+
+def endpoint(token):
+    if not TOKEN.fullmatch(token) or not own_dir(RUNTIME):
+        raise RuntimeError("Invalid preview token or runtime directory")
+    return RUNTIME / ("pa-crt-preview-" + token + ".sock")
+
+def ipc(*args):
+    if not SOCK or not Path(SOCK).is_socket() or Path(SOCK).stat().st_uid != UID:
+        raise RuntimeError("No owned Sway IPC socket")
+    return json.loads(subprocess.check_output(
+        ["swaymsg", "-s", SOCK, "-r", *args], timeout=4))
+
+def command(text):
+    result = ipc(text)
+    if not isinstance(result,list) or not result or not all(r.get("success") for r in result):
+        raise RuntimeError("Sway refused preview geometry")
+
+def workspaces():
+    return ipc("-t", "get_workspaces")
+
+def focused():
+    rows = [row for row in workspaces() if row.get("focused")]
+    if len(rows) != 1: raise RuntimeError("No unique focused workspace")
+    return rows[0]
+
+def quoted(value):
+    if not isinstance(value,str) or any(ord(c)<32 for c in value):
+        raise RuntimeError("Invalid workspace name")
+    return '"' + value.replace("\\","\\\\").replace('"','\\"') + '"'
+
+def walk(node, workspace=None):
+    if node.get("type") == "workspace": workspace = node.get("name")
+    yield node, workspace
+    for key in ("nodes","floating_nodes"):
+        for child in node.get(key, []): yield from walk(child,workspace)
+
+def exact(child, key, value, workspace, expected_id=None):
+    if child.poll() is not None: raise RuntimeError("Preview actor exited")
+    candidates = [(n,w) for n,w in walk(ipc("-t","get_tree"))
+                  if n.get(key)==value]
+    if not candidates: return None
+    if len(candidates)!=1: raise RuntimeError("Ambiguous preview actor")
+    n,w=candidates[0]
+    if w!=workspace or n.get("pid")!=child.pid or (
+        expected_id is not None and n.get("id")!=expected_id):
+        raise RuntimeError("Preview actor changed native identity")
+    return n
+
+def wait_actor(child,key,value,workspace):
+    until=time.monotonic()+10
+    while time.monotonic()<until:
+        if focused()["name"]!=workspace:
+            raise RuntimeError("Workspace changed during admission")
+        node=exact(child,key,value,workspace)
+        if node: return node["id"]
+        time.sleep(.1)
+    raise RuntimeError("Preview actor did not map")
+
+def rect(node, key="rect"):
+    r = node.get(key)
+    if not isinstance(r, dict) or any(type(r.get(k)) is not int for k in ("x","y","width","height")):
+        raise RuntimeError("No exact compositor content geometry")
+    return tuple(r[k] for k in ("x","y","width","height"))
+
+def fitted(node, geometry):
+    # Sway get_tree pending content is distinct from the client's committed size.
+    return (node is not None and node.get("border") == "none"
+            and node.get("fullscreen_mode") == 0
+            and rect(node) == geometry
+            and rect(node, "window_rect") == (0,0,*geometry[2:]))
+
+def place(child,key,value,workspace,ident,geometry):
+    x,y,w,h=geometry
+    for _ in range(2):
+        if focused()["name"]!=workspace:
+            raise RuntimeError("Workspace changed during admission")
+        if exact(child,key,value,workspace,ident) is None:
+            raise RuntimeError("Preview actor unmapped")
+        # Float first; no tiled size negotiation can race the later geometry.
+        command(f"[con_id={ident}] floating enable, border none")
+        time.sleep(.15)
+        command(f"[con_id={ident}] resize set width {w} px height {h} px")
+        command(f"[con_id={ident}] move absolute position {x} px {y} px")
+        until=time.monotonic()+2.5
+        stable=None
+        while time.monotonic()<until:
+            if focused()["name"]!=workspace:
+                raise RuntimeError("Workspace changed during admission")
+            node=exact(child,key,value,workspace,ident)
+            if fitted(node,geometry):
+                if stable is None: stable=time.monotonic()
+                elif time.monotonic()-stable >= .35: return
+            else: stable=None
+            time.sleep(.08)
+    raise RuntimeError("Compositor did not settle exact preview content geometry")
+
+def aperture(q, child, token, env, home, expected):
+    until=time.monotonic()+4
+    while time.monotonic()<until:
+        if child.poll() is not None: raise RuntimeError("Chassis exited")
+        try:
+            a=json.loads(subprocess.check_output([q,"ipc","--pid",str(child.pid),
+                "call","crtPreviewGeometry","aperture",token],env=env,cwd=home,
+                stderr=subprocess.DEVNULL,timeout=1))
+            values=[a[k] for k in ("width","height","x","y","apertureWidth","apertureHeight")]
+            if any(type(n) is not int for n in values): raise ValueError()
+            w,h,x,y,aw,ah=values
+            if (w,h)==expected and x>0 and y>0 and aw>0 and ah>0 and x+aw<w and y+ah<h:
+                return x,y,aw,ah
+        except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+            pass
+        time.sleep(.10)
+    raise RuntimeError("Chassis did not report the actual configured aperture")
+
+def kitty_size_receipt(state, token, child, expected):
+    p=state/"kitty-size.json"
+    try:
+        if p.is_symlink(): return False
+        s=p.stat()
+        if not stat.S_ISREG(s.st_mode) or s.st_uid!=UID or s.st_size>1024: return False
+        a=json.loads(p.read_text())
+        return (a.get("token")==token and a.get("pid")==child.pid
+                and type(a.get("width")) is int and type(a.get("height")) is int
+                and (a["width"],a["height"])==expected)
+    except (OSError,ValueError,AttributeError):
+        return False
+
+def pair_settled(qs,term,host_title,app,workspace,host_id,term_id,host_geometry,
+                 terminal_geometry,state,token):
+    until=time.monotonic()+6
+    stable=None
+    while time.monotonic()<until:
+        if focused()["name"]!=workspace:
+            raise RuntimeError("Workspace changed during admission")
+        h=exact(qs,"name",host_title,workspace,host_id)
+        t=exact(term,"app_id",app,workspace,term_id)
+        if fitted(h,host_geometry) and fitted(t,terminal_geometry) and kitty_size_receipt(
+                state,token,term,terminal_geometry[2:]):
+            if stable is None: stable=time.monotonic()
+            elif time.monotonic()-stable>=.9: return True
+        else: stable=None
+        time.sleep(.10)
+    return False
+
+def stop_child(child):
+    if child is None or child.poll() is not None: return
+    child.terminate()
+    try: child.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait(timeout=3)
+
+def close_preview(token):
+    path=endpoint(token)
+    s=path.lstat()
+    if not stat.S_ISSOCK(s.st_mode) or s.st_uid!=UID:
+        raise RuntimeError("Not an owned preview close endpoint")
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
+        conn.settimeout(2)
+        conn.connect(str(path)); conn.sendall(b"close\n")
+        if conn.recv(16)!=b"ok\n": raise RuntimeError("Preview close refused")
+
+def launch():
+    # No import/use of live terminal state, shell histories, or existing session
+    # names. The only window metadata consulted is Sway geometry/identity.
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        raise RuntimeError("Run from a Wayland Sway/SwayPX session")
+    prior=focused()
+    output=prior["rect"]
+    if output["width"]<WIDTH+20 or output["height"]<HEIGHT+20:
+        raise RuntimeError("This preview needs a usable output of at least 1410x850")
+    token=secrets.token_hex(8)
+    workspace="crt-preview-"+token
+    if any(w["name"]==workspace for w in workspaces()):
+        raise RuntimeError("Preview workspace already exists")
+    path=endpoint(token)
+    state=Path(tempfile.mkdtemp(prefix="pa-crt-preview-"))
+    home=state/"home"; zsock=state/"zs"
+    for p in (home,zsock,home/"config",home/"data",home/"cache"):
+        p.mkdir(mode=0o700)
+    env=os.environ.copy()
+    for key in list(env):
+        if key.startswith("ZELLIJ") or key in ("KITTY_LISTEN_ON","KITTY_WINDOW_ID","KITTY_PID","QS_CONFIG_PATH","QS_CONFIG_NAME"):
+            env.pop(key,None)
+    marker=state/"kitty-size-pending"
+    marker.touch(mode=0o600,exist_ok=False)
+    env.update(PA_CRT_GEOMETRY_STATE=str(state),HOME=str(home),XDG_CONFIG_HOME=str(home/"config"),
+               XDG_DATA_HOME=str(home/"data"),XDG_CACHE_HOME=str(home/"cache"),
+               ZELLIJ_SOCKET_DIR=str(zsock),PA_CRT_PILOT_TOKEN=token,
+               SHELL="/usr/bin/bash",HISTFILE="/dev/null")
+    q=shutil.which("qs"); kitty=shutil.which("kitty"); zellij=shutil.which("zellij")
+    if not all((q,kitty,zellij)): raise RuntimeError("Kitty, Quickshell, Zellij required")
+    if len(str(path).encode())>=100 or len(str(zsock).encode())>=70:
+        raise RuntimeError("Preview socket paths too long")
+    qs=term=None
+    name="crt-"+token
+    control=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+    control.bind(str(path)); os.chmod(path,0o600); control.listen(1); control.settimeout(.25)
+    inode=path.lstat().st_ino
+    try:
+        command("workspace "+quoted(workspace))
+        if focused()["name"]!=workspace: raise RuntimeError("New workspace not focused")
+        with (state/"chassis.log").open("wb") as qlog, (state/"kitty.log").open("wb") as klog:
+            qs=subprocess.Popen([q,"--no-color","-p",str(ROOT/"ComposedChassis.qml")],
+                env=env,cwd=home,stdout=qlog,stderr=subprocess.STDOUT,start_new_session=True)
+            host_title="Post-Apollo CRT Pilot "+token
+            host_id=wait_actor(qs,"name",host_title,workspace)
+            if focused()["name"]!=workspace: raise RuntimeError("Preview workspace changed")
+            x=output["x"]+(output["width"]-WIDTH)//2
+            y=output["y"]+(output["height"]-HEIGHT)//2
+            hg=(x,y,WIDTH,HEIGHT)
+            place(qs,"name",host_title,workspace,host_id,hg)
+            ax,ay,aw,ah=aperture(q,qs,token,env,home,hg[2:])
+            tg=(x+ax,y+ay,aw,ah)
+            # Give Kitty the aperture size before mapping. Actual placement is
+            # still owned and verified by the compositor; this avoids a stale
+            # full-output preferred client size during tiled startup.
+            app="post-apollo-crt-preview-"+token
+            term=subprocess.Popen([kitty,"--config","NONE","--single-instance=no",
+                "--class",app,"--title","CRT Preview "+token,
+                "-o","linux_display_server=wayland","-o","remember_window_size=no",
+                "-o",f"initial_window_width={aw}","-o",f"initial_window_height={ah}",
+                "-o","resize_in_steps=no","-o","hide_window_decorations=yes",
+                "-o",f"watcher={ROOT/'bin/crt-kitty-size-watch.py'}",
+                zellij,"--session",name],
+                env=env,cwd=home,stdout=klog,stderr=subprocess.STDOUT,start_new_session=True)
+            term_id=wait_actor(term,"app_id",app,workspace)
+            for attempt in range(2):
+                place(term,"app_id",app,workspace,term_id,tg)
+                command(f"[con_id={term_id}] focus")
+                if pair_settled(qs,term,host_title,app,workspace,host_id,term_id,hg,tg,state,token):
+                    break
+            else:
+                raise RuntimeError("CRT pair did not settle: compositor or Kitty actual content disagrees")
+            marker.unlink()
+            print(f"CRT aperture verified: {aw}x{ah} logical pixels; actual Kitty size receipt agrees.",flush=True)
+            print("CRT preview only. Independent windows; do not drag or resize yet.",flush=True)
+            print(f"Close either preview window, Ctrl+C in the launch terminal, or run:\n  python3 {__file__} --close {token}",flush=True)
+            print(f"Private preview home retained on exit: {home}",flush=True)
+            # Idle checks are process handles only: no recurring tree polling,
+            # geometry following or background compositor writes.
+            while qs.poll() is None and term.poll() is None:
+                try: conn,_=control.accept()
+                except socket.timeout: continue
+                with conn:
+                    conn.settimeout(.5)
+                    if conn.recv(32)==b"close\n":
+                        conn.sendall(b"ok\n")
+                        break
+    finally:
+        # Exact subprocess handles, and only the newly named session in its
+        # isolated socket namespace. Never pkill or attach to a daily session.
+        if term is not None:
+            try: subprocess.run([zellij,"kill-session",name],env=env,cwd=home,
+                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
+            except (OSError,subprocess.TimeoutExpired): pass
+        stop_child(term); stop_child(qs)
+        marker.unlink(missing_ok=True)
+        control.close()
+        if path.is_socket() and path.lstat().st_ino==inode: path.unlink()
+        try:
+            if focused()["name"]==workspace:
+                command("workspace "+quoted(prior["name"]))
+        except (OSError,RuntimeError,subprocess.SubprocessError): pass
+        print(f"Preview closed; original launcher unchanged. Scratch: {state}",flush=True)
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--close",metavar="TOKEN")
+    args=parser.parse_args()
+    if args.close: close_preview(args.close)
+    else:
+        def interrupted(_sig, _frame):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, interrupted)
+        try: launch()
+        except KeyboardInterrupt: pass
+    return 0
+
+if __name__=="__main__":
+    raise SystemExit(main())
