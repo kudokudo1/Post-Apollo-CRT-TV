@@ -1,0 +1,10 @@
+#!/bin/sh
+# Explicit opt-in launcher. Does not alter Sway bindings or install anything.
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case "${1:-}" in
+  "") exec python3 -B "$root/crt-composed-preview.py" --daily ;;
+  --reattach) [ "$#" -eq 2 ] || exit 2; exec python3 -B "$root/crt-composed-preview.py" --daily --reattach "$2" ;;
+  --help) printf "%s\n" "post-apollo-crt-terminal [--reattach post-apollo-crt-SESSION]" "Existing default remains kitty zellij; independent surfaces cannot be dragged/resized as a pair yet." ;;
+  *) printf "%s\n" "Unknown option; use --help." >&2; exit 2 ;;
+esac

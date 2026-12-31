@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Explicit disposable CRT preview; no default-app or compositor config edits."""
+"""Explicit disposable preview or opt-in daily CRT; no default-app or compositor config edits."""
 import argparse
 import json
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,8 @@ import stat
 import subprocess
 import tempfile
 import time
+
+from crt_zellij_control import PrivateZellij, empty
 
 ROOT = Path(__file__).resolve().parent.parent
 WIDTH, HEIGHT = 1390, 830
@@ -176,17 +179,46 @@ def stop_child(child):
         child.kill()
         child.wait(timeout=3)
 
-def close_preview(token):
+def request_preview(token, request):
     path=endpoint(token)
     s=path.lstat()
     if not stat.S_ISSOCK(s.st_mode) or s.st_uid!=UID:
         raise RuntimeError("Not an owned preview close endpoint")
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
-        conn.settimeout(2)
-        conn.connect(str(path)); conn.sendall(b"close\n")
-        if conn.recv(16)!=b"ok\n": raise RuntimeError("Preview close refused")
+        conn.settimeout(5 if request!=b"close\n" else 3)
+        conn.connect(str(path)); conn.sendall(request)
+        result=bytearray()
+        while b"\n" not in result:
+            piece=conn.recv(4096)
+            if not piece: break
+            result.extend(piece)
+            if len(result)>32768: raise RuntimeError("Oversized preview response")
+        return bytes(result)
 
-def launch():
+def close_preview(token):
+    if request_preview(token,b"close\n")!=b"ok\n":
+        raise RuntimeError("Preview close refused")
+
+def control_preview(token,target=None,expected=None):
+    req=b"state\n" if target is None else f"select {target} {expected}\n".encode("ascii")
+    try:
+        reply=json.loads(request_preview(token,req))
+        if reply.get("kind")!="crt-zellij-state": raise ValueError()
+        allowed={"kind","version","available","reason","session","tabs","active","panes","fullscreen","sync","floating"}
+        if set(reply)!=allowed or any(not isinstance(t,dict) or set(t)!={"id","number"} for t in reply["tabs"]):
+            raise ValueError()
+        return reply
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError):
+        return empty()
+
+def launch(daily=False, reattach=None):
+    daily_policy=None
+    if daily:
+        spec=importlib.util.spec_from_file_location("crt_daily_policy",ROOT/"bin/crt-daily-policy.py")
+        daily_policy=importlib.util.module_from_spec(spec); spec.loader.exec_module(daily_policy)
+        launch_cwd=Path.cwd()
+    elif reattach is not None:
+        raise RuntimeError("Reattach requires daily mode")
     # No import/use of live terminal state, shell histories, or existing session
     # names. The only window metadata consulted is Sway geometry/identity.
     if not os.environ.get("WAYLAND_DISPLAY"):
@@ -196,7 +228,8 @@ def launch():
     if output["width"]<WIDTH+20 or output["height"]<HEIGHT+20:
         raise RuntimeError("This preview needs a usable output of at least 1410x850")
     token=secrets.token_hex(8)
-    workspace="crt-preview-"+token
+    name,again=daily_policy.daily_session(token,reattach) if daily else ("crt-"+token,False)
+    workspace=("crt-daily-" if daily else "crt-preview-")+token
     if any(w["name"]==workspace for w in workspaces()):
         raise RuntimeError("Preview workspace already exists")
     path=endpoint(token)
@@ -210,7 +243,7 @@ def launch():
             env.pop(key,None)
     marker=state/"kitty-size-pending"
     marker.touch(mode=0o600,exist_ok=False)
-    env.update(PA_CRT_GEOMETRY_STATE=str(state),HOME=str(home),XDG_CONFIG_HOME=str(home/"config"),
+    env.update(PA_CRT_PREVIEW_SCRIPT=str(Path(__file__).resolve()),PA_CRT_GEOMETRY_STATE=str(state),HOME=str(home),XDG_CONFIG_HOME=str(home/"config"),
                XDG_DATA_HOME=str(home/"data"),XDG_CACHE_HOME=str(home/"cache"),
                ZELLIJ_SOCKET_DIR=str(zsock),PA_CRT_PILOT_TOKEN=token,
                SHELL="/usr/bin/bash",HISTFILE="/dev/null")
@@ -219,7 +252,10 @@ def launch():
     if len(str(path).encode())>=100 or len(str(zsock).encode())>=70:
         raise RuntimeError("Preview socket paths too long")
     qs=term=None
-    name="crt-"+token
+    env["PA_CRT_DAILY"]="1" if daily else "0"
+    if daily:
+        terminal_env=daily_policy.daily_environment(os.environ,token,state)
+        print("CRT daily requested session: "+name,flush=True)
     control=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
     control.bind(str(path)); os.chmod(path,0o600); control.listen(1); control.settimeout(.25)
     inode=path.lstat().st_ino
@@ -229,7 +265,7 @@ def launch():
         with (state/"chassis.log").open("wb") as qlog, (state/"kitty.log").open("wb") as klog:
             qs=subprocess.Popen([q,"--no-color","-p",str(ROOT/"ComposedChassis.qml")],
                 env=env,cwd=home,stdout=qlog,stderr=subprocess.STDOUT,start_new_session=True)
-            host_title="Post-Apollo CRT Pilot "+token
+            host_title=("Post Apollo CRT " if daily else "Post-Apollo CRT Pilot ")+token
             host_id=wait_actor(qs,"name",host_title,workspace)
             if focused()["name"]!=workspace: raise RuntimeError("Preview workspace changed")
             x=output["x"]+(output["width"]-WIDTH)//2
@@ -241,15 +277,21 @@ def launch():
             # Give Kitty the aperture size before mapping. Actual placement is
             # still owned and verified by the compositor; this avoids a stale
             # full-output preferred client size during tiled startup.
-            app="post-apollo-crt-preview-"+token
-            term=subprocess.Popen([kitty,"--config","NONE","--single-instance=no",
-                "--class",app,"--title","CRT Preview "+token,
-                "-o","linux_display_server=wayland","-o","remember_window_size=no",
-                "-o",f"initial_window_width={aw}","-o",f"initial_window_height={ah}",
-                "-o","resize_in_steps=no","-o","hide_window_decorations=yes",
-                "-o",f"watcher={ROOT/'bin/crt-kitty-size-watch.py'}",
-                zellij,"--session",name],
-                env=env,cwd=home,stdout=klog,stderr=subprocess.STDOUT,start_new_session=True)
+            if daily:
+                app="post-apollo-crt-daily-"+token
+                argv=daily_policy.terminal_argv(kitty,zellij,token,name,again,aw,ah,str(ROOT/"bin/crt-kitty-size-watch.py"))
+                # GUI terminal output is never retained by this supervisor.
+                term=subprocess.Popen(argv,env=terminal_env,cwd=launch_cwd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+            else:
+                app="post-apollo-crt-preview-"+token
+                term=subprocess.Popen([kitty,"--config","NONE","--single-instance=no",
+                    "--class",app,"--title","CRT Preview "+token,
+                    "-o","linux_display_server=wayland","-o","remember_window_size=no",
+                    "-o",f"initial_window_width={aw}","-o",f"initial_window_height={ah}",
+                    "-o","resize_in_steps=no","-o","hide_window_decorations=yes",
+                    "-o",f"watcher={ROOT/'bin/crt-kitty-size-watch.py'}",
+                    zellij,"--session",name],
+                    env=env,cwd=home,stdout=klog,stderr=subprocess.STDOUT,start_new_session=True)
             term_id=wait_actor(term,"app_id",app,workspace)
             for attempt in range(2):
                 place(term,"app_id",app,workspace,term_id,tg)
@@ -260,23 +302,58 @@ def launch():
                 raise RuntimeError("CRT pair did not settle: compositor or Kitty actual content disagrees")
             marker.unlink()
             print(f"CRT aperture verified: {aw}x{ah} logical pixels; actual Kitty size receipt agrees.",flush=True)
-            print("CRT preview only. Independent windows; do not drag or resize yet.",flush=True)
+            print("CRT daily session: "+name+"; close detaches without killing session." if daily else "CRT preview only. Independent windows; do not drag or resize yet.",flush=True)
+            if daily: print("Independent windows: do not drag or resize yet; ordinary launcher unchanged.",flush=True)
             print(f"Close either preview window, Ctrl+C in the launch terminal, or run:\n  python3 {__file__} --close {token}",flush=True)
-            print(f"Private preview home retained on exit: {home}",flush=True)
-            # Idle checks are process handles only: no recurring tree polling,
-            # geometry following or background compositor writes.
+            if not daily: print(f"Private preview home retained on exit: {home}",flush=True)
+            # One bounded state/selection owner for the existing private session.
+            # The QML preview requests only while its controls are visible; no
+            # recurring compositor geometry polling or background writes.
+            zowner=None
+            if daily:
+                print("Daily chassis controls not admitted; use terminal keyboard.",flush=True)
+            else:
+                zowner=PrivateZellij(zellij,name,env,home,state,term)
+                try:
+                    subprocess.check_output([q,"ipc","--pid",str(qs.pid),"call",
+                        "crtPreviewGeometry","activate",token],env=env,cwd=home,
+                        stderr=subprocess.DEVNULL,timeout=2)
+                except (OSError,subprocess.SubprocessError):
+                    print("CRT controls unavailable; terminal still owns input.",flush=True)
             while qs.poll() is None and term.poll() is None:
                 try: conn,_=control.accept()
                 except socket.timeout: continue
                 with conn:
-                    conn.settimeout(.5)
-                    if conn.recv(32)==b"close\n":
-                        conn.sendall(b"ok\n")
-                        break
+                    try:
+                        conn.settimeout(.5)
+                        req=bytearray()
+                        while b"\n" not in req and len(req)<64:
+                            part=conn.recv(64-len(req))
+                            if not part:break
+                            req.extend(part)
+                        if req==b"close\n":
+                            conn.sendall(b"ok\n")
+                            break
+                        if req==b"state\n":
+                            result=zowner.state() if zowner else empty("DAILY_CONTROLS_NOT_ADMITTED")
+                        else:
+                            match=re.fullmatch(rb"select ([0-9]{1,10}) ([0-9]{1,10})\n",req)
+                            result=(zowner.select(int(match[1]),int(match[2])) if match and zowner else empty("DAILY_CONTROLS_NOT_ADMITTED" if daily else "REFUSED"))
+                            # Deliberate exact dial selection returns keyboard
+                            # focus to its own Kitty only on this workspace.
+                            if (match and result.get("available") and result.get("reason")=="READY"
+                                    and result.get("active")==int(match[1]) and focused()["name"]==workspace
+                                    and exact(term,"app_id",app,workspace,term_id) is not None):
+                                command(f"[con_id={term_id}] focus")
+                        conn.sendall(json.dumps(result,separators=(",",":")).encode("ascii")+b"\n")
+                    except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+                        # A disconnected/slow local requester must not close
+                        # the separately owned native terminal.
+                        continue
     finally:
         # Exact subprocess handles, and only the newly named session in its
         # isolated socket namespace. Never pkill or attach to a daily session.
-        if term is not None:
+        if term is not None and not daily:
             try: subprocess.run([zellij,"kill-session",name],env=env,cwd=home,
                 stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3)
             except (OSError,subprocess.TimeoutExpired): pass
@@ -288,18 +365,31 @@ def launch():
             if focused()["name"]==workspace:
                 command("workspace "+quoted(prior["name"]))
         except (OSError,RuntimeError,subprocess.SubprocessError): pass
-        print(f"Preview closed; original launcher unchanged. Scratch: {state}",flush=True)
+        print(f"Daily CRT closed; session {name} retained; ordinary launcher unchanged." if daily else f"Preview closed; original launcher unchanged. Scratch: {state}",flush=True)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--close",metavar="TOKEN")
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument("--close",metavar="TOKEN")
+    modes.add_argument("--state",metavar="TOKEN")
+    modes.add_argument("--select-tab",nargs=3,metavar=("TOKEN","TAB_ID","EXPECTED_ACTIVE_ID"))
+    modes.add_argument("--daily",action="store_true",help="opt-in normal-user terminal; original launcher unchanged")
+    parser.add_argument("--reattach",metavar="CRT_SESSION",help="reattach exact existing daily CRT session")
     args=parser.parse_args()
+    if args.reattach and not args.daily: parser.error("--reattach requires --daily")
     if args.close: close_preview(args.close)
+    elif args.state: print(json.dumps(control_preview(args.state)))
+    elif args.select_tab:
+        token,target,expected=args.select_tab
+        if not target.isdecimal() or not expected.isdecimal() or len(target)>10 or len(expected)>10:
+            print(json.dumps(empty("REFUSED")))
+        else:
+            print(json.dumps(control_preview(token,int(target),int(expected))))
     else:
         def interrupted(_sig, _frame):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, interrupted)
-        try: launch()
+        try: launch(args.daily,args.reattach)
         except KeyboardInterrupt: pass
     return 0
 

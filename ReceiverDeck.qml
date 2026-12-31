@@ -31,6 +31,12 @@ Rectangle {
     property color plasticHighlight: "#5E5867"
 
     property string pixelFont: "GohuFont 11 Nerd Font Mono"
+    property bool livePreview: false
+    property bool dailyControlUnavailable: false
+    property var controlState: null
+    readonly property bool controlReady: livePreview && controlState?.available === true
+    readonly property var activeTab: controlReady ? controlState.tabs.find(t=>t.id===controlState.active) : null
+    function twoDigits(n) {return n===undefined || n===null ? "—" : String(n).padStart(2,"0");}
 
     // Scale only the physical button/switch controls when the deck gets smaller.
     // Power, MODE dial, and the top receiver geometry stay at their normal size.
@@ -859,9 +865,9 @@ Rectangle {
                     left: parent.left
                     top: parent.top
                     leftMargin: 18
-                    topMargin: 12
+                    topMargin: root.livePreview ? 7 : 12
                 }
-                spacing: 2
+                spacing: root.livePreview ? 1 : 2
 
                 Row {
                     spacing: 12
@@ -869,14 +875,14 @@ Rectangle {
                         text: "SESSION"
                         color: root.cyan
                         font.family: root.pixelFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.livePreview ? 12 : 13
                         font.bold: true
                     }
                     Text {
-                        text: "03"
+                        text: root.livePreview ? (root.controlReady ? "01" : "—") : "03"
                         color: root.orange
                         font.family: root.pixelFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.livePreview ? 12 : 13
                         font.bold: true
                     }
                     Item {
@@ -887,14 +893,14 @@ Rectangle {
                         text: "TAB"
                         color: root.cyan
                         font.family: root.pixelFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.livePreview ? 12 : 13
                         font.bold: true
                     }
                     Text {
-                        text: "02"
+                        text: root.livePreview ? (root.controlReady ? root.twoDigits(root.activeTab?.number) : "—") : "02"
                         color: root.orange
                         font.family: root.pixelFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.livePreview ? 12 : 13
                         font.bold: true
                     }
                 }
@@ -905,14 +911,15 @@ Rectangle {
                         text: "MODE"
                         color: root.cyan
                         font.family: root.pixelFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.livePreview ? 12 : 13
                         font.bold: true
                     }
                     Text {
-                        text: "NORMAL"
+                        // Zellij list-tabs does not expose the actual client input mode.
+                        text: root.livePreview ? "—" : "NORMAL"
                         color: root.orange
                         font.family: root.pixelFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.livePreview ? 12 : 13
                         font.bold: true
                     }
                 }
@@ -920,17 +927,17 @@ Rectangle {
                 Row {
                     spacing: 12
                     Text {
-                        text: "CONTROL"
+                        text: root.livePreview ? "PANES" : "CONTROL"
                         color: root.cyan
                         font.family: root.pixelFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.livePreview ? 12 : 13
                         font.bold: true
                     }
                     Text {
-                        text: "PANE"
+                        text: root.livePreview ? (root.controlReady ? root.twoDigits(root.controlState.panes) : "—") : "PANE"
                         color: root.orange
                         font.family: root.pixelFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.livePreview ? 12 : 13
                         font.bold: true
                     }
                 }
@@ -941,14 +948,14 @@ Rectangle {
                         text: "SOURCE"
                         color: root.cyan
                         font.family: root.pixelFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.livePreview ? 12 : 13
                         font.bold: true
                     }
                     Text {
-                        text: "ZELLIJ"
+                        text: root.livePreview ? (root.controlReady ? "ZELLIJ" : "—") : "ZELLIJ"
                         color: root.orange
                         font.family: root.pixelFont
-                        font.pixelSize: 13
+                        font.pixelSize: root.livePreview ? 12 : 13
                         font.bold: true
                     }
                 }
@@ -1004,11 +1011,13 @@ Rectangle {
                         width: 7
                         height: 7
                         radius: 3.5
-                        color: root.orange
+                        color: root.livePreview && !root.controlReady ? root.cyanDim : root.orange
                     }
                     Text {
-                        text: "PANE"
-                        color: root.orange
+                        text: root.livePreview
+                            ? (root.controlReady ? (root.controlState.fullscreen ? "FULL" : root.controlState.sync ? "SYNC" : "TAB") : "—")
+                            : "PANE"
+                        color: root.livePreview && !root.controlReady ? root.cyanDim : root.orange
                         font {
                             family: root.pixelFont
                             pixelSize: 10
@@ -1023,11 +1032,11 @@ Rectangle {
                         width: 7
                         height: 7
                         radius: 3.5
-                        color: root.green
+                        color: root.livePreview && !root.controlReady ? root.cyanDim : root.green
                     }
                     Text {
-                        text: "ZELLIJ"
-                        color: root.green
+                        text: root.livePreview ? (root.controlReady ? "ZELLIJ" : root.dailyControlUnavailable ? "MANUAL" : "OFFLINE") : "ZELLIJ"
+                        color: root.livePreview && !root.controlReady ? root.cyanDim : root.green
                         font {
                             family: root.pixelFont
                             pixelSize: 10

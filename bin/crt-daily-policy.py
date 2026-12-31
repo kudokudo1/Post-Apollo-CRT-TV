@@ -1,0 +1,57 @@
+"""Daily CRT terminal launch policy. No process or compositor operations here."""
+from pathlib import Path
+import re
+
+TOKEN = re.compile(r"[0-9a-f]{16}\Z")
+SESSION = re.compile(r"post-apollo-crt-[0-9a-f]{16}\Z")
+# These identity values refer to a parent terminal client, not the user config.
+CLIENT_VARIABLES = {"KITTY_LISTEN_ON", "KITTY_WINDOW_ID", "KITTY_PID",
+                    "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID",
+                    "QS_CONFIG_PATH", "QS_CONFIG_NAME"}
+
+
+def daily_session(token, reattach=None):
+    if not TOKEN.fullmatch(token):
+        raise ValueError("INVALID_CRT_TOKEN")
+    if reattach is not None:
+        if not SESSION.fullmatch(reattach):
+            raise ValueError("ONLY_EXPLICIT_CRT_DAILY_SESSION_CAN_REATTACH")
+        return reattach, True
+    return "post-apollo-crt-" + token, False
+
+
+def daily_environment(inherited, token, state):
+    """Keep real HOME, cwd (caller-owned), shell and config/data/socket paths.
+
+    Only detach inherited *client identity*, not user Zellij configuration.
+    Do not install, edit, inspect or replace user configuration.
+    """
+    if not TOKEN.fullmatch(token):
+        raise ValueError("INVALID_CRT_TOKEN")
+    root = Path(state)
+    if not root.is_absolute() or not Path(inherited.get("HOME", "")).is_absolute():
+        raise ValueError("ABSOLUTE_DAILY_PATHS_REQUIRED")
+    env = {key: value for key, value in inherited.items()
+           if key not in CLIENT_VARIABLES}
+    env.update(PA_CRT_GEOMETRY_STATE=str(root), PA_CRT_PILOT_TOKEN=token)
+    return env
+
+
+def terminal_argv(kitty, zellij, token, session, reattach, width, height, watcher):
+    """Normal Kitty config; scoped native fit overrides only.
+
+    Initial new session has a fresh opaque name, explicit reattach never silently
+    creates a replacement. No shell wrapper or command interpolation.
+    """
+    if not TOKEN.fullmatch(token) or not SESSION.fullmatch(session):
+        raise ValueError("INVALID_DAILY_IDENTITY")
+    if any(type(value) is not int or not 1 <= value <= 16384 for value in (width, height)):
+        raise ValueError("INVALID_NATIVE_APERTURE")
+    if not all(Path(value).is_absolute() for value in (kitty, zellij, watcher)):
+        raise ValueError("ABSOLUTE_EXECUTABLES_REQUIRED")
+    client_args = [zellij, "attach", session] if reattach else [zellij, "--session", session]
+    return [kitty, "--single-instance=no", "--class", "post-apollo-crt-daily-" + token,
+            "--title", "Post Apollo CRT", "-o", "linux_display_server=wayland",
+            "-o", "remember_window_size=no", "-o", f"initial_window_width={width}",
+            "-o", f"initial_window_height={height}", "-o", "resize_in_steps=no",
+            "-o", "hide_window_decorations=yes", "-o", f"watcher={watcher}", *client_args]
