@@ -42,17 +42,25 @@ with (run/"launch.log").open("wb") as log:
         assert tuple(h["window_rect"][k] for k in ("x","y","width","height"))==(0,0,1390,830)
         assert tuple(a["rect"][k] for k in ("x","y","width","height"))==(x+30,y+30,1120,550)
         assert tuple(a["window_rect"][k] for k in ("x","y","width","height"))==(0,0,1120,550)
+        body=json.loads(sp.check_output(["qs","ipc","--pid",str(h["pid"]),"call",
+            "crtPreviewGeometry","aperture",token],timeout=3))
+        assert (body["deckWidth"],body["deckHeight"],body["controlScale"])==(1390,220,1)
+        assert body["controlsClear"] is True,body
         sp.run(["grim",str(run/"settled.png")],check=True)
         im=Image.open(run/"settled.png").convert("RGB")
         # Sample across exact physical edges, receiver and right side: a stray
         # full-output black Kitty surface would cover these colored chassis pixels.
         for pt in [(x+5,y+30),(x+25,y+30),(x+1150,y+95),
                    (x+1160,y+95),(x+1195,y+165),(x+95,y+594),
-                   (x+95,y+610),(x+95,y+625),(x+695,y+765)]:
+                   (x+95,y+610),(x+95,y+625),(x+695,y+765),
+                   # Full lower chassis occupies the former transparent corner.
+                   (x+1185,y+620),(x+1285,y+640),(x+1385,y+730),
+                   (x+1185,y+820),(x+1285,y+820),(x+1385,y+820)]:
             assert max(im.getpixel(pt))>8,(pt,im.getpixel(pt))
-        for pt in [(x+31,y+30),(x+95,y+95),(x+1149,y+95)]:
+        for pt in [(x+31,y+30),(x+95,y+95),(x+1149,y+95),
+                   (x+1391,y+815),(x+1370,y+831)]:
             assert max(im.getpixel(pt))<8,(pt,im.getpixel(pt))
-        print("Actual screen pixels fit the chassis aperture PASS",flush=True)
+        print("Actual screen pixels fit aperture and continuous full lower chassis PASS",flush=True)
         sp.run(["python3","/tmp/crt-source/bin/crt-composed-preview.py","--close",token],check=True)
         assert p.wait(timeout=12)==0
         ns=nodes()
