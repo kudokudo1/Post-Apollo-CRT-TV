@@ -1,4 +1,4 @@
-import os, pathlib, time, json, subprocess as sp, re
+import os, pathlib, time, json, subprocess as sp, re, socket, struct
 from PIL import Image
 run=pathlib.Path(os.environ["XDG_RUNTIME_DIR"]).parent
 def msg(*args): return json.loads(sp.check_output(["swaymsg","-r",*args]))
@@ -61,6 +61,90 @@ with (run/"launch.log").open("wb") as log:
                    (x+1391,y+815),(x+1370,y+831)]:
             assert max(im.getpixel(pt))<8,(pt,im.getpixel(pt))
         print("Actual screen pixels fit aperture and continuous full lower chassis PASS",flush=True)
+        # Real private session owner only. Use native JSON to seed fixture tabs;
+        # the actual chassis still selects via Wayland pointer and supervisor RPC.
+        home=pathlib.Path(re.search(r"Private preview home retained on exit: (.+)",text).group(1))
+        penv=os.environ.copy()
+        penv.update(HOME=str(home),XDG_CONFIG_HOME=str(home/"config"),
+            XDG_DATA_HOME=str(home/"data"),XDG_CACHE_HOME=str(home/"cache"),
+            ZELLIJ_SOCKET_DIR=str(home.parent/"zs"))
+        def za(*args):
+            return sp.check_output(["zellij","--session","crt-"+token,"action",*args],
+                env=penv,cwd=home,timeout=4,text=True)
+        def ui():
+            return json.loads(sp.check_output(["qs","ipc","--pid",str(h["pid"]),"call",
+                "crtPreviewGeometry","controlState",token],timeout=3))
+        def wait_state(pred):
+            for _ in range(70):
+                state=ui()
+                if pred(state):return state
+                time.sleep(.1)
+            raise AssertionError("Timed out awaiting actual owner readback")
+        def rpc(*args):
+            return json.loads(sp.check_output(["python3","/tmp/crt-source/bin/crt-composed-preview.py",
+                *args],timeout=6))
+        one=wait_state(lambda z:z["available"] and len(z["tabs"])==1)
+        assert one["session"]==1 and one["active"]==one["tabs"][0]["id"]
+        assert set(one["tabs"][0])=={"id","number"}
+        first=one["active"]
+        # Actual native pointer in the private compositor, not a synthetic QML callback.
+        conn=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        conn.connect(str(pathlib.Path(os.environ["XDG_RUNTIME_DIR"])/os.environ["WAYLAND_DISPLAY"]))
+        def u(*v): return struct.pack("="+"I"*len(v),*v)
+        def st(v):
+            b=v.encode()+b"\0";return u(len(b))+b+b"\0"*((-len(b))%4)
+        def send(obj,op,payload=b""):
+            conn.sendall(u(obj,((8+len(payload))<<16)|op)+payload)
+        def recv(n):
+            buf=b""
+            while len(buf)<n:
+                part=conn.recv(n-len(buf)); assert part; buf+=part
+            return buf
+        send(1,1,u(2));send(1,0,u(3));mgr=None
+        while True:
+            obj,wire=struct.unpack("=II",recv(8));payload=recv((wire>>16)-8)
+            if obj==2 and wire&65535==0:
+                name,n=struct.unpack_from("=II",payload)
+                if payload[8:8+n-1].decode()=="zwlr_virtual_pointer_manager_v1":mgr=name
+            if obj==3:break
+        assert mgr
+        send(2,0,u(mgr)+st("zwlr_virtual_pointer_manager_v1")+u(1,4));send(4,0,u(0,5))
+        def stamp():return int(time.monotonic()*1000)&0xffffffff
+        def move(px,py):
+            send(5,1,u(stamp(),round(px),round(py),1600,1100));send(5,4)
+            time.sleep(.15)
+        def click(px,py):
+            move(px,py)
+            for pressed in (1,0):
+                send(5,2,u(stamp(),272,pressed));send(5,4);time.sleep(.15)
+        cx=x+body["tabDialX"];cy=y+body["tabDialY"]
+        assert x+1180<cx<x+1390 and y+180<cy<y+330
+        click(cx+25,cy-14) # blank slot on the disabled single-tab dial
+        time.sleep(.4)
+        assert rpc("--state",token)["active"]==first
+        second=int(za("new-tab","--name","FixtureSecond").strip())
+        third=int(za("new-tab","--name","FixtureThird").strip())
+        state=wait_state(lambda z:z["available"] and len(z["tabs"])==3 and z["active"]==third)
+        assert [t["id"] for t in state["tabs"]]==[first,second,third]
+        assert set(state)=={"kind","version","available","reason","session","tabs","active","panes","fullscreen","sync","floating"}
+        stale=rpc("--select-tab",token,str(first),str(first))
+        assert stale["reason"]=="STALE" and stale["active"]==third
+        click(cx,cy-27) # exact first physical detent
+        wait_state(lambda z:z["available"] and z["active"]==first)
+        assert rpc("--state",token)["active"]==first
+        assert next(n for n,w in nodes() if n["id"]==a["id"])["focused"]
+        # A wheel step rotates to the next exact stable tab.
+        move(cx,cy)
+        send(5,5,u(0));send(5,7,u(stamp(),0,15*256,1));send(5,4)
+        wait_state(lambda z:z["available"] and z["active"]==second)
+        assert rpc("--state",token)["active"]==second
+        # Blank detents must not dispatch even with multiple available tabs.
+        click(cx,cy+27)
+        time.sleep(.35)
+        assert rpc("--state",token)["active"]==second
+        conn.close()
+        sp.run(["grim",str(run/"live-tab-state.png")],check=True)
+        print("CRT native TAB click/wheel, disabled/blank/stale refusal, exact QML state and owned focus PASS",flush=True)
         sp.run(["python3","/tmp/crt-source/bin/crt-composed-preview.py","--close",token],check=True)
         assert p.wait(timeout=12)==0
         ns=nodes()

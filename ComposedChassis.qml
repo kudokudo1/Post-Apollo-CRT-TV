@@ -22,15 +22,29 @@ ShellRoot {
         readonly property real apertureWidth: Math.max(0, frameWidth - 2 * borderThickness)
         readonly property real apertureHeight: Math.max(0, frameHeight - 2 * borderThickness)
 
+        CrtPreviewControls {
+            id: previewControls
+            shown: host.visible
+        }
+
         IpcHandler {
             target: "crtPreviewGeometry"
+            function activate(token: string): bool {
+                if (token !== previewControls.token) return false;
+                previewControls.admitted=true;
+                return true;
+            }
+            function controlState(token: string): string {
+                return token === previewControls.token ? JSON.stringify(previewControls.state) : "";
+            }
             function aperture(token: string): string {
                 if (token !== Quickshell.env("PA_CRT_PILOT_TOKEN")) return "";
                 return JSON.stringify({width: host.width, height: host.height,
                     x: host.borderThickness, y: host.borderThickness,
                     apertureWidth: host.apertureWidth, apertureHeight: host.apertureHeight,
                     deckWidth: deck.width, deckHeight: deck.height,
-                    controlScale: deck.controlScale, controlsClear: deck.fittedControlsClear});
+                    controlScale: deck.controlScale, controlsClear: deck.fittedControlsClear,
+                    tabDialX: side.x + side.tabDialCenter().x, tabDialY: side.y + side.tabDialCenter().y});
             }
         }
 
@@ -67,6 +81,10 @@ ShellRoot {
             id: side
             x: host.frameWidth; y: 0
             width: host.sideWidth; height: host.frameHeight
+            livePreview: true
+            controlState: previewControls.state
+            requestBusy: previewControls.busy
+            onTabRequested: tabId => previewControls.select(tabId)
         }
         ReceiverDeck {
             id: deck
@@ -76,6 +94,8 @@ ShellRoot {
             // hardware stays at the same capped physical controlScale.
             width: host.width; height: host.deckHeight
             fittedFullWidthLayout: true
+            livePreview: true
+            controlState: previewControls.state
         }
     }
 }

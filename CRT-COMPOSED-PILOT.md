@@ -98,3 +98,32 @@ material and full-size control scale remain unchanged; the matching full-width
 receiver layout distributes the four original button docks across its actual
 space without occluded keys. The legacy standalone deck does not opt in. The
 screen aperture and 210px side column remain unchanged.
+
+### Live Zellij readout and TAB control
+
+The opt-in disposable preview now exposes its own exact Zellij 0.45 session
+through the existing token-scoped supervisor socket. It reads bounded structured
+tab state from the real CLI, projects only numeric IDs, ordinal/count and
+verified fullscreen/sync/floating flags, and never exports tab names, commands,
+working directories or terminal content. The unique private native session
+socket's identity is pinned; a replaced socket or malformed/ambiguous state
+is unavailable. Requests are single-flight; a tab selection requires both
+its current stable ID and the expected previous active ID, then exact native
+readback. There is no automatic command retry.
+
+The receiver's Session (one owned slot), Tab and selectable Pane count now
+reflect actual state. Input MODE remains unavailable rather than pretending
+to read an unsupported CLI field. The physical TAB dial uses six visible
+detents for the active page, click selects an actual visible tab and wheel
+steps through the available inventory. Unavailable/blank detents and a lone
+tab do nothing. Deliberate valid selection can return focus only to this
+preview's exact Kitty window. The session dial and other hardware controls
+remain decorative, with the unavailable positions marked honestly.
+
+The readout uses bounded single-flight refresh while the composed preview is
+active, not a compositor geometry follower. Native private stock-Sway
+regression passes actual pointer click and wheel, stale/blank/disabled refusal,
+exact Zellij/QML readback, keyboard focus receipt, preserved 1120×550 aperture,
+full-width lower chassis, unrelated window geometry, scoped close and workspace
+restoration. The live user SwayPX scene is not changed or automatically tested.
+The normal Zellij namespace and daily terminal are not attached by this preview.
