@@ -20,6 +20,15 @@ from crt_pretty_kitty import select_kitty, compile_pipeline
 
 ROOT = Path(__file__).resolve().parent.parent
 WIDTH, HEIGHT = 1390, 830
+# Keep an equal 10px safety gutter and preserve the original 100% chassis.
+# Percent quantization gives the QML and compositor identical integer geometry.
+def fit_chassis(output):
+    percent = min(100, (output["width"]-20)*100//WIDTH,
+                  (output["height"]-20)*100//HEIGHT)
+    if percent < 55:
+        raise RuntimeError("This CRT needs a usable output of at least 785x477")
+    return (WIDTH*percent+50)//100, (HEIGHT*percent+50)//100, percent
+
 TOKEN = re.compile(r"[0-9a-f]{16}")
 RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent"))
 SOCK = os.environ.get("SWAYSOCK")
@@ -226,8 +235,7 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
         raise RuntimeError("Run from a Wayland Sway/SwayPX session")
     prior=focused()
     output=prior["rect"]
-    if output["width"]<WIDTH+20 or output["height"]<HEIGHT+20:
-        raise RuntimeError("This preview needs a usable output of at least 1410x850")
+    fitted_width, fitted_height, percent = fit_chassis(output)
     token=secrets.token_hex(8)
     name,again=daily_policy.daily_session(token,reattach) if daily else ("crt-"+token,False)
     workspace=("crt-daily-" if daily else "crt-preview-")+token
@@ -259,6 +267,7 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
         raise RuntimeError("Preview socket paths too long")
     qs=term=None
     env["PA_CRT_DAILY"]="1" if daily else "0"
+    env["PA_CRT_FIT_PERCENT"]=str(percent)
     if daily:
         terminal_env=daily_policy.daily_environment(os.environ,token,state)
         print("CRT daily requested session: "+name,flush=True)
@@ -274,9 +283,14 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
             host_title=("Post Apollo CRT " if daily else "Post-Apollo CRT Pilot ")+token
             host_id=wait_actor(qs,"name",host_title,workspace)
             if focused()["name"]!=workspace: raise RuntimeError("Preview workspace changed")
-            x=output["x"]+(output["width"]-WIDTH)//2
-            y=output["y"]+(output["height"]-HEIGHT)//2
-            hg=(x,y,WIDTH,HEIGHT)
+            # Re-read the new workspace: a changed output must not inherit
+            # stale coordinates from the origin workspace.
+            current=focused()["rect"]
+            if current!=output:
+                raise RuntimeError("Usable output changed during CRT admission")
+            x=output["x"]+(output["width"]-fitted_width)//2
+            y=output["y"]+(output["height"]-fitted_height)//2
+            hg=(x,y,fitted_width,fitted_height)
             place(qs,"name",host_title,workspace,host_id,hg)
             ax,ay,aw,ah=aperture(q,qs,token,env,home,hg[2:])
             tg=(x+ax,y+ay,aw,ah)

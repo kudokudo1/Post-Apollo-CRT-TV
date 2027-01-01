@@ -6,6 +6,10 @@ marker=r/"shell-proof"; shell=r/"test-shell"; shell.write_text("#!/bin/bash\npri
 (config/"zellij/config.kdl").write_text("default_shell \""+str(shell)+"\"\nshow_startup_tips false\n")
 cwd=r/"project";cwd.mkdir(); env=os.environ.copy(); env["SHELL"]=str(shell);env["ZELLIJ_SOCKET_DIR"]=str(r/"zs");pathlib.Path(env["ZELLIJ_SOCKET_DIR"]).mkdir()
 script="/tmp/crt-policy/bin/crt-composed-preview.py"
+small=os.environ.get("PA_CRT_SMALL_FIXTURE")=="1"
+size=(1209,722) if small else (1390,830)
+inset=26 if small else 30
+aperture=(974,479) if small else (1120,550)
 def msg(*args):return json.loads(sp.check_output(["swaymsg","-r",*args]))
 def nodes():
     stack=[msg("-t","get_tree")]; out=[]
@@ -34,7 +38,10 @@ try:
                 session=name.group(1); token=token.group(1); assert not previous or previous==session
                 assert marker.read_text().strip()==str(cwd)
                 ns=nodes();term=[n for n in ns if n.get("app_id")=="post-apollo-crt-daily-"+token];host=[n for n in ns if n.get("name")=="Post Apollo CRT "+token];assert len(term)==len(host)==1
-                t,h=term[0],host[0];assert t["focused"] and tuple(t["rect"][k] for k in ("x","y","width","height"))==(h["rect"]["x"]+30,h["rect"]["y"]+30,1120,550)
+                t,h=term[0],host[0];assert t["focused"] and tuple(t["rect"][k] for k in ("x","y","width","height"))==(h["rect"]["x"]+inset,h["rect"]["y"]+inset,*aperture)
+                assert tuple(h["window_rect"][k] for k in ("width","height"))==size
+                body=json.loads(sp.check_output(["qs","ipc","--pid",str(h["pid"]),"call","crtPreviewGeometry","aperture",token],env=env)); assert body["controlsClear"] is True,body
+                assert (body["apertureWidth"],body["apertureHeight"])==aperture
                 assert [n for n in ns if n["id"]==orig["id"]][0]["rect"]==orig["rect"]
                 activation=sp.check_output(["qs","ipc","--pid",str(h["pid"]),"call","crtPreviewGeometry","activate",token],env=env,text=True).strip();assert activation=="false",activation
                 state=json.loads(sp.check_output(["python3","-B",script,"--state",token],env=env));assert state["available"] is False and state["reason"]=="DAILY_CONTROLS_NOT_ADMITTED"
@@ -43,7 +50,7 @@ try:
                 assert not any(n.get("app_id")=="post-apollo-crt-daily-"+token for n in nodes())
                 assert [w["name"] for w in msg("-t","get_workspaces") if w["focused"]]==[orig_ws]
                 out=sp.run(["/tmp/zellij","list-sessions","--no-formatting"],env=env,capture_output=True,text=True);assert out.returncode==0 and session in out.stdout,(out.stdout,out.stderr)
-                print("COMPOSED DAILY actual 1120x550 aperture, user-configured shell/cwd, exact close, session survives, previous workspace restored",flush=True)
+                print(f"COMPOSED DAILY actual {aperture} aperture, host {size}, user-configured shell/cwd, exact close, session survives, previous workspace restored",flush=True)
                 return session
             finally:
                 if child.poll() is None:child.terminate();child.wait(timeout=12)
