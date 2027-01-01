@@ -220,8 +220,8 @@ def close_preview(token):
     if request_preview(token,b"close\n")!=b"ok\n":
         raise RuntimeError("Preview close refused")
 
-def control_preview(token,target=None,expected=None):
-    req=b"state\n" if target is None else f"select {target} {expected}\n".encode("ascii")
+def control_preview(token,target=None,expected=None,action=None):
+    req=(f"rename {expected} ".encode("ascii")+json.dumps(action[1],ensure_ascii=False).encode("utf-8")+b"\n" if isinstance(action,tuple) else f"action {action} {expected}\n".encode("ascii") if action else b"state\n" if target is None else f"select {target} {expected}\n".encode("ascii"))
     try:
         reply=json.loads(request_preview(token,req))
         if reply.get("kind")!="crt-zellij-state": raise ValueError()
@@ -278,6 +278,7 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
         raise RuntimeError("Preview socket paths too long")
     qs=term=None
     env["PA_CRT_DAILY"]="1" if daily else "0"
+    env["PA_CRT_DAILY_FRESH"]="1" if daily and not again else "0"
     env["PA_CRT_FIT_PERCENT"]=str(percent)
     # Match the native chassis size hints to the already computed viewport
     # before its first map. Neither resize nor exact admission is relaxed.
@@ -356,9 +357,21 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
             # recurring compositor geometry polling or background writes.
             zowner=None
             if daily:
-                print("Daily chassis controls not admitted; use terminal keyboard.",flush=True)
+                if not again:
+                    try:
+                        until=time.monotonic()+5
+                        while time.monotonic()<until:
+                            try:
+                                zowner=PrivateZellij(zellij,name,terminal_env,launch_cwd,state,term,daily=True)
+                                if zowner.state()["available"]:break
+                            except (OSError,ValueError,RuntimeError): pass
+                            zowner=None
+                            time.sleep(.1)
+                    except (OSError,ValueError,RuntimeError):zowner=None
+                print("Daily chassis controls "+("admitted for exact new session." if zowner else "unavailable; use terminal keyboard."),flush=True)
             else:
                 zowner=PrivateZellij(zellij,name,env,home,state,term)
+            if zowner:
                 try:
                     subprocess.check_output([q,"ipc","--pid",str(qs.pid),"call",
                         "crtPreviewGeometry","activate",token],env=env,cwd=home,
@@ -372,8 +385,8 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
                     try:
                         conn.settimeout(.5)
                         req=bytearray()
-                        while b"\n" not in req and len(req)<64:
-                            part=conn.recv(64-len(req))
+                        while b"\n" not in req and len(req)<192:
+                            part=conn.recv(192-len(req))
                             if not part:break
                             req.extend(part)
                         if req==b"close\n":
@@ -383,11 +396,18 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
                             result=zowner.state() if zowner else empty("DAILY_CONTROLS_NOT_ADMITTED")
                         else:
                             match=re.fullmatch(rb"select ([0-9]{1,10}) ([0-9]{1,10})\n",req)
-                            result=(zowner.select(int(match[1]),int(match[2])) if match and zowner else empty("DAILY_CONTROLS_NOT_ADMITTED" if daily else "REFUSED"))
+                            operation=re.fullmatch(rb"action (new|arm-close|close|full|float|sync|frame|pin) ([0-9]{1,10})\n",req)
+                            rename=re.fullmatch(rb"rename ([0-9]{1,10}) (.+)\n",req)
+                            if rename and zowner:
+                                result=zowner.rename(int(rename[1]),json.loads(rename[2]))
+                            elif operation and zowner:
+                                result=zowner.operate(operation[1].decode(),int(operation[2]))
+                            else:
+                                result=(zowner.select(int(match[1]),int(match[2])) if match and zowner else empty("DAILY_CONTROLS_NOT_ADMITTED" if daily else "REFUSED"))
                             # Deliberate exact dial selection returns keyboard
                             # focus to its own Kitty only on this workspace.
-                            if (match and result.get("available") and result.get("reason")=="READY"
-                                    and result.get("active")==int(match[1]) and focused()["name"]==workspace
+                            if ((match or operation or rename) and result.get("available") and result.get("reason") in ("READY","ACKNOWLEDGED")
+                                    and (not match or result.get("active")==int(match[1])) and focused()["name"]==workspace
                                     and exact(term,"app_id",app,workspace,term_id) is not None):
                                 command(f"[con_id={term_id}] focus")
                         conn.sendall(json.dumps(result,separators=(",",":")).encode("ascii")+b"\n")
@@ -438,6 +458,8 @@ def main():
     modes.add_argument("--close",metavar="TOKEN")
     modes.add_argument("--state",metavar="TOKEN")
     modes.add_argument("--select-tab",nargs=3,metavar=("TOKEN","TAB_ID","EXPECTED_ACTIVE_ID"))
+    modes.add_argument("--action",nargs=3,metavar=("TOKEN","ACTION","EXPECTED_ACTIVE_ID"))
+    modes.add_argument("--rename-tab",nargs=3,metavar=("TOKEN","EXPECTED_ACTIVE_ID","NAME"))
     modes.add_argument("--daily",action="store_true",help="opt-in normal-user terminal; original launcher unchanged")
     modes.add_argument("--check-pretty-kitty",action="store_true",help="offline native pipeline compile; do not open a window")
     parser.add_argument("--reattach",metavar="CRT_SESSION",help="reattach exact existing daily CRT session")
@@ -453,6 +475,16 @@ def main():
         return check_pretty_kitty(args.kitty_binary,args.pretty_kitty_root)
     if args.close: close_preview(args.close)
     elif args.state: print(json.dumps(control_preview(args.state)))
+    elif args.rename_tab:
+        token,expected,name=args.rename_tab
+        if not expected.isdecimal() or len(expected)>10 or len(name.encode("utf-8"))>48:
+            print(json.dumps(empty("REFUSED")))
+        else: print(json.dumps(control_preview(token,expected=int(expected),action=("rename",name))))
+    elif args.action:
+        token,action,expected=args.action
+        if action not in ("new","arm-close","close","full","float","sync","frame","pin") or not expected.isdecimal() or len(expected)>10:
+            print(json.dumps(empty("REFUSED")))
+        else: print(json.dumps(control_preview(token,expected=int(expected),action=action)))
     elif args.select_tab:
         token,target,expected=args.select_tab
         if not target.isdecimal() or not expected.isdecimal() or len(target)>10 or len(expected)>10:

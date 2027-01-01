@@ -41,9 +41,11 @@ to recover it. No daily session is ever implicitly killed by the CRT supervisor.
   Do not drag or resize them independently. General-purpose Stage Director/SwayPX
   native pairing admission remains separate; the current native pair command is
   Social-specific and must not be reused as though it admitted these actors.
-- Private preview control RPCs are **not authority for a daily session**. Daily
-  chassis controls are explicitly unavailable pending verified daily client and
-  exact session custody. Normal keyboard input and Zellij controls remain usable.
+- Private preview control RPCs are **not authority for a daily session**. A freshly
+  created daily session now admits one exact owner socket and one numeric client;
+  ambiguous, retired or replaced endpoints refuse. Explicit reattach does not
+  acquire this control authority until exact client custody is independently
+  established. Keyboard input and scoped detach remain usable.
 - No global shortcut changes, no automatic reconfiguration of shell, no installer,
   no replacement of the user-selected default terminal and no migration of existing
   named sessions. Explicit operator approval and live validation are required before
@@ -133,3 +135,28 @@ witness measured 150×36 cells at startup shrinking to 112×22. After the gate,
 both first and settled sizes matched: secondary 112×22, primary 124×25, for
 fresh launch and reattach. The original Pretty Kitty shader was unchanged;
 actual synthetic full-width numbered grid pixels remained visible.
+
+
+## Native physical daily controls
+
+The actual TAB dial, NEW, FULL (multiple panes), FLOAT, SYNC, RENAME, FRAME,
+PIN, CLOSE, EJECT and POWER controls use the supervisor's exact-session route.
+The CLOSE button first arms the exact non-last tab, then a second deliberate
+click confirms; direct unarmed close refuses, as does a stale ID. RENAME enters
+text in the existing deck and checks exact tab name equality without returning
+other names. FRAME checks actual pane content geometry. Current Zellij does not
+expose a pinned flag through the structured CLI, so PIN dispatches only to the
+exact focused floating pane and reports acknowledgement, not a fabricated
+observed pin state. EJECT and POWER detach the owned CRT and preserve session
+contents. Commands are single-flight; one deliberate click during a periodic
+readback may be queued against the same expected active tab, never replayed.
+
+Session selection, both unlabeled rockers, directional sliders, OPTION and
+MODE remain unavailable pending explicit semantics/authority. No arbitrary
+key injection or cross-session commands are used.
+
+Private verification with actual SwayPX, Kitty 0.51.1 and Zellij 0.45.0:
+`PA_CRT_PRIVATE=HEADLESS_ONLY python3 tests/daily_controls_native.py --sway /absolute/sway --kitty /absolute/kitty --zellij /absolute/zellij --pretty-root /absolute/pretty-kitty --render-device /dev/dri/renderD128 --artifacts /absolute/new/private-directory`.
+Use a network-isolated execution environment and no live display/IPC variables.
+The native witness verifies physical pointer controls, physical keyboard rename,
+actual Zellij exact IDs, frame geometry and acknowledgement, and scoped detach.
