@@ -9,11 +9,26 @@ ShellRoot {
     FloatingWindow {
         id: host
         title: (Quickshell.env("PA_CRT_DAILY") === "1" ? "Post Apollo CRT " : "Post-Apollo CRT Pilot ") + Quickshell.env("PA_CRT_PILOT_TOKEN")
-        visible: true
+        // The supervisor owns an exact aperture for this session. Declare
+        // native constraints before showing the window, so a Wayland
+        // compositor can initially map this fixed-size chassis as floating
+        // instead of configuring it to the tiled workspace first. A late
+        // tiled configure can otherwise fight subsequent floating resizes.
+        // Unsupervised art/resize fixtures retain their normal flexible face.
+        readonly property bool supervisorFixedAperture:
+            Quickshell.env("PA_CRT_FIXED_APERTURE") === "1"
+        visible: !supervisorFixedAperture
         readonly property real fitScale: Math.max(0.55, Math.min(1,
             (Number(Quickshell.env("PA_CRT_FIT_PERCENT")) || 100) / 100))
         implicitWidth: Math.round(1390 * fitScale)
         implicitHeight: Math.round(830 * fitScale)
+        Component.onCompleted: {
+            if (supervisorFixedAperture) {
+                minimumSize = Qt.size(implicitWidth, implicitHeight);
+                maximumSize = minimumSize;
+                visible = true;
+            }
+        }
         color: "transparent"
 
         property int borderThickness: Math.round(30 * fitScale)

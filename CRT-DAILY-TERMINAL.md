@@ -113,3 +113,23 @@ actual official Kitty 0.51.1 runtime. The host's currently observed Kitty
 runtime is a separate operator decision. Full GPU pixel qualification was
 blocked by the private cloud display's socket restrictions. No live user
 terminal, shader settings or session data were touched.
+
+
+## Daily launch on the current workspace
+
+The normal opt-in daily launcher stays on the workspace the operator actually
+focused. Only the disposable preview creates a temporary workspace. Inherited
+activation/startup tokens are removed from the supervised child environments;
+they must not retarget a newly admitted CRT. The exact PID, workspace, container
+and aperture checks are still mandatory.
+
+The real Kitty PTY can briefly report a compositor-wide tiled size before the
+floating aperture becomes stable. Launching Zellij in that transient size
+permanently mislays static shell startup artwork. The daily terminal therefore
+waits for the supervisor's token-bound aperture admission receipt before
+executing the real Zellij command. It does not change the user's shell, config,
+or session; explicit reattach remains exact. The prior private two-output native
+witness measured 150×36 cells at startup shrinking to 112×22. After the gate,
+both first and settled sizes matched: secondary 112×22, primary 124×25, for
+fresh launch and reattach. The original Pretty Kitty shader was unchanged;
+actual synthetic full-width numbered grid pixels remained visible.
