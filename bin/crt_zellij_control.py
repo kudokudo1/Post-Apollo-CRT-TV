@@ -87,6 +87,8 @@ class PrivateZellij:
         self.daily=daily
         self.client_id=None
         self.client_pane=None
+        self.native_client=None
+        self.binary_identity=Path(binary).stat() if daily else None
         self.close_armed=None
         self.socket_dir=(Path(env.get("ZELLIJ_SOCKET_DIR") or str(Path(env["XDG_RUNTIME_DIR"])/"zellij"))
                          if daily else self.root/"zs")
@@ -98,6 +100,52 @@ class PrivateZellij:
                 or self.identity.st_uid!=os.getuid()
                 or self.identity.st_mode&0o077):
             raise RuntimeError("Invalid owned preview socket namespace")
+    def exact_native_client(self):
+        if self.term.poll() is not None or self.session_endpoint is None:
+            raise RuntimeError("Daily terminal or endpoint retired")
+        # ss is read-only, restricted to the exact pinned AF_UNIX server path.
+        # Its local inode is the connected server end; the unnamed peer inode
+        # must be held by the actual Zellij executable under owned Kitty.
+        endpoint=str(self.session_endpoint)
+        if not re.fullmatch(r"/[A-Za-z0-9_./-]+",endpoint):
+            raise RuntimeError("Unsupported native socket path")
+        raw=bounded_command(["/usr/bin/ss","-H","-xn","src",endpoint],self.env,self.cwd)
+        rows=raw.decode("utf-8").splitlines()
+        if len(rows)!=1:raise RuntimeError("No exclusive native terminal peer")
+        columns=rows[0].split()
+        if (len(columns)!=8 or columns[0:2]!=["u_str","ESTAB"]
+                or columns[4]!=endpoint or not columns[5].isdigit()
+                or columns[6]!="*" or not columns[7].isdigit()):
+            raise RuntimeError("Unrecognized native terminal peer")
+        peer=int(columns[7])
+        if peer<=0:raise RuntimeError("Missing native peer inode")
+        proc=Path("/proc")/str(self.term.pid)
+        children=(proc/"task"/str(self.term.pid)/"children").read_text().split()
+        if len(children)>32 or any(not x.isdigit() for x in children):
+            raise RuntimeError("Invalid owned terminal process inventory")
+        matches=[]
+        for pid in children:
+            child=Path("/proc")/pid
+            try:
+                if child.stat().st_uid!=os.getuid():continue
+                executable=(child/"exe").stat()
+                if (executable.st_dev,executable.st_ino)!=(self.binary_identity.st_dev,self.binary_identity.st_ino):
+                    continue
+                # /proc/stat field 22 (birth), and field 4 (parent).
+                fields=(child/"stat").read_text().rsplit(")",1)[1].split()
+                if len(fields)<20 or int(fields[1])!=self.term.pid:continue
+                birth=int(fields[19])
+                fds=list((child/"fd").iterdir())
+                if len(fds)>256:raise RuntimeError("Owned client descriptor bound")
+                if any(os.readlink(fd)==f"socket:[{peer}]" for fd in fds):
+                    matches.append((int(pid),birth,peer))
+            except (FileNotFoundError,ProcessLookupError,PermissionError,ValueError,IndexError):
+                continue
+        if len(matches)!=1:raise RuntimeError("Native peer is not the owned Kitty client")
+        if self.native_client is None:self.native_client=matches[0]
+        elif self.native_client!=matches[0]:raise RuntimeError("Exact native client retired")
+        return self.native_client
+
     def command(self,*args):
         s=self.socket_dir.lstat()
         if (self.term.poll() is not None or stat.S_ISLNK(s.st_mode)
@@ -125,6 +173,7 @@ class PrivateZellij:
         if (not stat.S_ISSOCK(e.st_mode) or (e.st_dev,e.st_ino,e.st_uid)!=
                 (self.session_identity.st_dev,self.session_identity.st_ino,self.session_identity.st_uid)):
             raise RuntimeError("Exact native session socket retired")
+        if self.daily:self.exact_native_client()
         return bounded_command([self.binary,"--session",self.name,"action",*args],self.env,self.cwd)
     def state(self):
         try:

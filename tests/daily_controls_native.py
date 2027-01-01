@@ -12,6 +12,7 @@ parser.add_argument("--pretty-root",type=Path,required=True)
 parser.add_argument("--render-device",required=True)
 parser.add_argument("--artifacts",type=Path,required=True)
 parser.add_argument("--output",choices=("dp","hdmi"),default="hdmi")
+parser.add_argument("--extra-client",action="store_true",help="Verify exact second-client refusal and original peer recovery")
 args=parser.parse_args()
 assert os.environ.get("PA_CRT_PRIVATE")=="HEADLESS_ONLY"
 assert not any(os.environ.get(k) for k in ("SWAYSOCK","WAYLAND_DISPLAY","DISPLAY"))
@@ -98,7 +99,8 @@ def test(label,w,h):
       return json.loads(sp.check_output(["qs","ipc","--pid",str(host["pid"]),"call","crtPreviewGeometry","controlState",token],env=env))
      def wait(pred):
       for _ in range(90):
-       st=ui()
+       try:st=ui()
+       except (ValueError,sp.SubprocessError):time.sleep(.1);continue
        if pred(st):return st
        time.sleep(.1)
       raise RuntimeError(str(ui()))
@@ -106,6 +108,30 @@ def test(label,w,h):
       return json.loads(sp.check_output(["python3","-B",str(crt/"bin/crt-composed-preview.py"),*args],env=env,timeout=8))
      one=wait(lambda st:st["available"] and len(st["tabs"])==1)
      first=one["active"]
+     if args.extra_client:
+      other=sp.Popen([str(kitty),"--config","NONE","--single-instance=no","--class","synthetic-extra-client","-o","linux_display_server=wayland",str(zellij),"attach",session],env=env,cwd=project,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+      try:
+       for _ in range(80):
+        clients=sp.check_output([str(zellij),"--session",session,"action","list-clients"],env=env,text=True).splitlines()
+        if len(clients)==3:break
+        time.sleep(.1)
+       else:raise AssertionError("Second synthetic client did not attach")
+       assert not rpc("--state",token)["available"]
+       refused=rpc("--action",token,"new",str(first));assert not refused["available"]
+       rows=json.loads(sp.check_output([str(zellij),"--session",session,"action","list-tabs","--state","--panes","--json"],env=env))
+       assert len(rows)==1
+       print("EXTRA CLIENT REFUSED exact tabs unchanged",flush=True)
+      finally:
+       other.terminate();other.wait(timeout=10)
+      for _ in range(80):
+       check=rpc("--state",token)
+       if check["available"]:break
+       time.sleep(.1)
+      else:raise AssertionError("Owned original peer did not regain controls")
+      assert check["active"]==first
+      assert msg(f"[con_id={term['id']}] focus")[0]["success"]
+      wait(lambda st:st["available"] and st["active"]==first)
+      print("ORIGINAL PEER RETAINED",flush=True)
      body=json.loads(sp.check_output(["qs","ipc","--pid",str(host["pid"]),"call","crtPreviewGeometry","aperture",token],env=env))
      conn=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
      conn.connect(str(rt/ways[0].name))
@@ -146,7 +172,17 @@ def test(label,w,h):
       for pressed in (1,0):send(5,2,u(stamp(),272,pressed));send(5,4);time.sleep(.18)
      controls={p["action"]:p for p in body["deckControls"]}
      def button(action):
+      for _ in range(80):
+       read=json.loads(sp.check_output(["qs","ipc","--pid",str(host["pid"]),"call","crtPreviewGeometry","controlStatus",token],env=env))
+       if not read["commandBusy"]:break
+       time.sleep(.1)
+      else:raise AssertionError("Previous native command did not settle")
       p=controls[action];click(host["rect"]["x"]+p["x"],host["rect"]["y"]+p["y"])
+     if args.extra_client:
+      button("power");conn.close();assert child.wait(timeout=12)==0;child=None
+      assert session in sp.check_output([str(zellij),"list-sessions","--no-formatting"],env=env,text=True)
+      print("CRT_NATIVE_MULTI_CLIENT_REFUSAL_PASS session retained",flush=True)
+      return session
      assert rpc("--action",token,"close",str(first))["reason"]=="REFUSED"
      button("new");second=wait(lambda st:len(st["tabs"])==2)["active"];assert first!=second
      print("NEW PASS",flush=True)
@@ -194,6 +230,7 @@ def test(label,w,h):
      assert [w["name"] for w in msg("-t","get_workspaces") if w["focused"]]==[prior]
      return session
    name=launch();private_session=name
+   if not args.extra_client:launch(name)
    print("CRT_DAILY_CONTROLS_NATIVE_PASS",label,flush=True)
    sp.run([str(zellij),"delete-session","--force",name],env=env,stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=10)
   finally:

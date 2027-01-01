@@ -49,18 +49,13 @@ try:
                 body=json.loads(sp.check_output(["qs","ipc","--pid",str(h["pid"]),"call","crtPreviewGeometry","aperture",token],env=env)); assert body["controlsClear"] is True,body
                 assert (body["apertureWidth"],body["apertureHeight"])==aperture
                 assert [n for n in ns if n["id"]==orig["id"]][0]["rect"]==orig["rect"]
-                if previous:
-                    activation=sp.check_output(["qs","ipc","--pid",str(h["pid"]),"call","crtPreviewGeometry","activate",token],env=env,text=True).strip();assert activation=="false",activation
-                    state=json.loads(sp.check_output(["python3","-B",script,"--state",token],env=env));assert state["available"] is False and state["reason"]=="DAILY_CONTROLS_NOT_ADMITTED"
-                    result=json.loads(sp.check_output(["python3","-B",script,"--select-tab",token,"1","0"],env=env));assert result["available"] is False and result["reason"]=="DAILY_CONTROLS_NOT_ADMITTED"
-                else:
-                    for _ in range(80):
-                        state=json.loads(sp.check_output(["python3","-B",script,"--state",token],env=env))
-                        if state["available"]:break
-                        time.sleep(.1)
-                    assert state["available"] and len(state["tabs"])==1
-                    refused=json.loads(sp.check_output(["python3","-B",script,"--action",token,"close",str(state["active"])],env=env))
-                    assert refused["reason"]=="REFUSED"
+                for _ in range(80):
+                    state=json.loads(sp.check_output(["python3","-B",script,"--state",token],env=env))
+                    if state["available"]:break
+                    time.sleep(.1)
+                assert state["available"] and len(state["tabs"])==1
+                refused=json.loads(sp.check_output(["python3","-B",script,"--action",token,"close",str(state["active"])],env=env))
+                assert refused["reason"]=="REFUSED"
                 sp.run(["python3","-B",script,"--close",token],env=env,check=True); assert child.wait(timeout=12)==0
                 assert not any(n.get("app_id")=="post-apollo-crt-daily-"+token for n in nodes())
                 assert [w["name"] for w in msg("-t","get_workspaces") if w["focused"]]==[orig_ws]

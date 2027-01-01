@@ -42,10 +42,10 @@ to recover it. No daily session is ever implicitly killed by the CRT supervisor.
   native pairing admission remains separate; the current native pair command is
   Social-specific and must not be reused as though it admitted these actors.
 - Private preview control RPCs are **not authority for a daily session**. A freshly
-  created daily session now admits one exact owner socket and one numeric client;
-  ambiguous, retired or replaced endpoints refuse. Explicit reattach does not
-  acquire this control authority until exact client custody is independently
-  established. Keyboard input and scoped detach remain usable.
+  created or explicitly reattached daily session now admits one exact owner
+  socket, one numeric client, and an exclusive native peer held by the actual
+  Zellij process under owned Kitty. Ambiguous, retired or replaced endpoints
+  refuse. Keyboard input and scoped detach remain usable.
 - No global shortcut changes, no automatic reconfiguration of shell, no installer,
   no replacement of the user-selected default terminal and no migration of existing
   named sessions. Explicit operator approval and live validation are required before
@@ -160,3 +160,25 @@ Private verification with actual SwayPX, Kitty 0.51.1 and Zellij 0.45.0:
 Use a network-isolated execution environment and no live display/IPC variables.
 The native witness verifies physical pointer controls, physical keyboard rename,
 actual Zellij exact IDs, frame geometry and acknowledgement, and scoped detach.
+
+
+### Exact native client custody on reattach
+
+Both fresh daily launch and explicit reattach must now prove that the pinned
+session socket has one established AF_UNIX peer and that its peer inode is held
+by the actual selected Zellij executable, a direct child of this supervisor's
+owned Kitty. PID birth and socket identity are pinned; no command, cwd, tab
+names or terminal content are inspected through /proc. The read-only `ss`
+query is restricted to the exact owner socket. Before each native provider call,
+the peer is checked; structured Zellij client inventory must also contain one
+numeric client. If a second client attaches, mutation controls refuse. When
+that other client leaves, only the same already pinned client may recover.
+A different PID, birth or peer inode is not silently adopted. This does not
+admit arbitrary named sessions or authorize switching to another session.
+
+Private real two-output SwayPX native tests: fresh and retained exact reattach
+both pass actual pointer/keyboard NEW, RENAME, FRAME, FULL, SYNC, FLOAT, PIN
+acknowledgement, TAB, deliberate CLOSE, and EJECT. Separate actual extra-client
+test proves mutations blocked, exact tab count unchanged, and only original
+client recovers. Run the same private fixture with `--extra-client` for that
+negative path. First-PTY gate is unchanged.
