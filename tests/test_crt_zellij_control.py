@@ -18,6 +18,7 @@ def row(tab_id,position,active=False):
             "pane_command":"PRIVATE_COMMAND","pane_cwd":"PRIVATE_PATH"}
 
 class Fake(control.PrivateZellij):
+    daily=False
     def __init__(self):
         self.rows=[row(12,0,True),row(29,1)]
         self.calls=[]
@@ -29,7 +30,50 @@ class Fake(control.PrivateZellij):
             return b""
         raise AssertionError("Unexpected command")
 
+class FakeDaily(Fake):
+    daily=True
+    def __init__(self):
+        super().__init__();self.client_id=None;self.close_armed=None
+        self.clients=b"CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_7 PRIVATE_COMMAND\n"
+    def command(self,*args):
+        if args[0]=="list-clients":return self.clients
+        if args[0]=="close-tab-by-id":
+            self.calls.append(args)
+            self.rows=[row(29,0,True)]
+            return b""
+        if args[0]=="rename-tab-by-id":
+            self.calls.append(args)
+            self.rows[0]["name"]=args[2]
+            return b""
+        return super().command(*args)
+
 class Tests(unittest.TestCase):
+    def test_daily_client_and_deliberate_close(self):
+        f=FakeDaily()
+        self.assertTrue(f.state()["available"])
+        self.assertEqual(f.operate("close",12)["reason"],"REFUSED")
+        self.assertEqual(f.operate("arm-close",29)["reason"],"STALE")
+        with patch.object(control.time,"monotonic",return_value=1):
+            self.assertEqual(f.operate("arm-close",12)["reason"],"READY")
+        with patch.object(control.time,"monotonic",return_value=2):
+            self.assertEqual(f.operate("close",12)["active"],29)
+        self.assertEqual(f.calls.count(("close-tab-by-id","12")),1)
+        self.assertEqual(f.operate("arm-close",29)["reason"],"REFUSED")
+        f.clients=b"CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_7 x\n2 terminal_8 y\n"
+        self.assertFalse(f.state()["available"])
+        f.clients=b"CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n2 terminal_8 y\n"
+        self.assertFalse(f.state()["available"])
+
+    def test_daily_rename_exact_and_private(self):
+        f=FakeDaily()
+        self.assertEqual(f.rename(29,"test")["reason"],"STALE")
+        self.assertEqual(f.rename(12,"bad\nname")["reason"],"REFUSED")
+        actual=f.rename(12,"test")
+        self.assertEqual(actual["reason"],"READY")
+        self.assertEqual(f.calls.count(("rename-tab-by-id","12","test")),1)
+        self.assertNotIn("PRIVATE",json.dumps(actual))
+        self.assertNotIn("test",json.dumps(actual))
+
     def test_projection(self):
         value=control.snapshot([row(29,1),row(12,0,True)])
         self.assertEqual(value["tabs"],[{"id":12,"number":1},{"id":29,"number":2}])

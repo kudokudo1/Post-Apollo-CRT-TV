@@ -33,6 +33,32 @@ Rectangle {
     property string pixelFont: "GohuFont 11 Nerd Font Mono"
     property bool livePreview: false
     property bool dailyControlUnavailable: false
+    property bool dailyControls: false
+    property bool dailyTerminal: false
+    property string commandResult: ""
+    property bool requestBusy: false
+    signal controlRequested(string action)
+    signal renameRequested(int id,string name)
+    property int renameTabId:-1
+    signal detachRequested()
+    property int closeArmedId: -1
+    Timer {id:closeArm; interval:3200; onTriggered:root.closeArmedId=-1}
+    onControlStateChanged: {if(controlState?.active!==closeArmedId) closeArmedId=-1;if(controlState?.active!==renameTabId)renameTabId=-1}
+    function controlCenters() {
+        return [newButton,closeButton,fullButton,floatButton,syncButton,renameButton,pinButton,frameButton,ejectFace,powerFace].map(b=>{
+            let p=b.mapToItem(root,b.width/2,b.height/2);return {action:b.buttonText.toLowerCase(),x:p.x,y:p.y}
+        });
+    }
+    function invoke(action) {
+        if(!dailyControls || requestBusy)return;
+        if(action==="rename"){renameTabId=controlState.active;renameInput.text="";renameInput.forceActiveFocus();return;}
+        if(action==="close"){
+            if(controlState.tabs.length<2)return;
+            if(closeArmedId!==controlState.active){closeArmedId=controlState.active;closeArm.restart();controlRequested("arm-close");return}
+            closeArmedId=-1;closeArm.stop();
+        } else {closeArmedId=-1;closeArm.stop();}
+        controlRequested(action);
+    }
     property var controlState: null
     readonly property bool controlReady: livePreview && controlState?.available === true
     readonly property var activeTab: controlReady ? controlState.tabs.find(t=>t.id===controlState.active) : null
@@ -135,6 +161,16 @@ Rectangle {
         id: buttonRoot
 
         required property string buttonText
+        readonly property string action: buttonText.toLowerCase()
+        readonly property bool actionable: root.dailyControls && !root.requestBusy
+            && ["new","close","full","float","sync","rename","pin","frame"].indexOf(action)>=0
+            && (action!=="close" || root.controlState.tabs.length>1)
+            && (action!=="full" || root.controlState.panes>1)
+            && (action!=="pin" || root.controlState.floating)
+        readonly property bool selected: (action==="full" && root.controlState?.fullscreen)
+            || (action==="float" && root.controlState?.floating)
+            || (action==="sync" && root.controlState?.sync)
+            || (action==="close" && root.closeArmedId===root.controlState?.active)
         property real uiScale: root.controlScale
 
         width: 84 * uiScale
@@ -218,12 +254,20 @@ Rectangle {
                 Text {
                     anchors.centerIn: parent
                     text: buttonRoot.buttonText
-                    color: root.offwhite
+                    color: buttonRoot.selected || buttonPointer.containsMouse ? root.orange : root.offwhite
                     font {
                         family: root.pixelFont
                         pixelSize: 10
                         bold: true
                     }
+                }
+                MouseArea {
+                    id:buttonPointer
+                    anchors.fill:parent
+                    enabled:buttonRoot.actionable
+                    hoverEnabled:true
+                    cursorShape:enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked:root.invoke(buttonRoot.action)
                 }
             }
         }
@@ -1035,8 +1079,8 @@ Rectangle {
                         color: root.livePreview && !root.controlReady ? root.cyanDim : root.green
                     }
                     Text {
-                        text: root.livePreview ? (root.controlReady ? "ZELLIJ" : root.dailyControlUnavailable ? "MANUAL" : "OFFLINE") : "ZELLIJ"
-                        color: root.livePreview && !root.controlReady ? root.cyanDim : root.green
+                        text: root.commandResult==="ACKNOWLEDGED" ? "ACK" : root.commandResult==="OUTCOME UNKNOWN" ? "UNKNOWN" : root.commandResult==="REFUSED" ? "REFUSED" : root.commandResult==="STALE" ? "STALE" : root.livePreview ? (root.controlReady ? "ZELLIJ" : root.dailyControlUnavailable ? "MANUAL" : "OFFLINE") : "ZELLIJ"
+                        color: root.commandResult!=="" ? root.orange : root.livePreview && !root.controlReady ? root.cyanDim : root.green
                         font {
                             family: root.pixelFont
                             pixelSize: 10
@@ -1087,6 +1131,8 @@ Rectangle {
                 top: parent.top
                 topMargin: 21
             }
+            id:ejectFace
+            property string buttonText:"EJECT"
             width: 46
             height: 46
             color: "#07010A"
@@ -1130,12 +1176,20 @@ Rectangle {
                 Text {
                     anchors.centerIn: parent
                     text: "⏏"
-                    color: root.offwhite
+                    color: ejectPointer.containsMouse ? root.orange : root.offwhite
                     font {
                         family: root.pixelFont
                         pixelSize: 16
                         bold: true
                     }
+                }
+                MouseArea {
+                    id:ejectPointer
+                    anchors.fill:parent
+                    enabled:root.dailyTerminal && !root.requestBusy
+                    hoverEnabled:true
+                    cursorShape:enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked:root.detachRequested()
                 }
             }
         }
@@ -1633,6 +1687,8 @@ Rectangle {
                     bottomMargin: 8
                 }
 
+                id:powerFace
+                property string buttonText:"POWER"
                 width: 58
                 height: 74
 
@@ -1683,13 +1739,21 @@ Rectangle {
                         anchors.centerIn: parent
 
                         text: "⏻"
-                        color: root.red
+                        color: powerPointer.containsMouse ? root.orange : root.red
 
                         font {
                             family: root.pixelFont
                             pixelSize: 25
                             bold: true
                         }
+                    }
+                    MouseArea {
+                        id:powerPointer
+                        anchors.fill:parent
+                        enabled:root.dailyTerminal && !root.requestBusy
+                        hoverEnabled:true
+                        cursorShape:enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked:root.detachRequested()
                     }
                 }
             }
@@ -1863,11 +1927,13 @@ Rectangle {
                     spacing: 22 * root.controlScale
 
                     DeckButton {
+                        id:newButton
                         uiScale: root.controlScale
                         buttonText: "NEW"
                     }
 
                     DeckButton {
+                        id:closeButton
                         uiScale: root.controlScale
                         buttonText: "CLOSE"
                     }
@@ -1914,16 +1980,19 @@ Rectangle {
                     spacing: 12 * root.controlScale
 
                     DeckButton {
+                        id:fullButton
                         uiScale: root.controlScale
                         buttonText: "FULL"
                     }
 
                     DeckButton {
+                        id:floatButton
                         uiScale: root.controlScale
                         buttonText: "FLOAT"
                     }
 
                     DeckButton {
+                        id:renameButton
                         uiScale: root.controlScale
                         buttonText: "RENAME"
                     }
@@ -1970,16 +2039,19 @@ Rectangle {
                     spacing: 10 * root.controlScale
 
                     DeckButton {
+                        id:pinButton
                         uiScale: root.controlScale
                         buttonText: "PIN"
                     }
 
                     DeckButton {
+                        id:frameButton
                         uiScale: root.controlScale
                         buttonText: "FRAME"
                     }
 
                     DeckButton {
+                        id:syncButton
                         uiScale: root.controlScale
                         buttonText: "SYNC"
                     }
@@ -2030,4 +2102,30 @@ Rectangle {
             }
         }
     }
+    Rectangle {
+        id:renameSheet
+        visible:root.renameTabId>=0
+        anchors.centerIn:parent
+        width:Math.min(parent.width-20,420);height:72
+        color:root.dock;z:100
+        border.width:1;border.color:root.orange
+        Text {x:8;y:5;text:"RENAME TAB";color:root.orange;font.pixelSize:12}
+        Rectangle {
+            x:8;y:25;width:parent.width-16;height:35;color:root.dockInner
+            border.width:1;border.color:root.cyan
+            TextInput {
+                id:renameInput
+                anchors.fill:parent;anchors.margins:5
+                color:root.offwhite;font.pixelSize:14
+                maximumLength:48;clip:true
+                Keys.onEscapePressed: root.renameTabId=-1
+                onAccepted: {
+                    if(text.trim() && root.renameTabId===root.controlState?.active){
+                        root.renameRequested(root.renameTabId,text);root.renameTabId=-1
+                    }
+                }
+            }
+        }
+    }
+
 }

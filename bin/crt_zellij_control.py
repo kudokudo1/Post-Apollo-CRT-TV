@@ -1,6 +1,7 @@
 """Bounded existing Zellij CLI adapter for one supervisor-owned private preview."""
 import json
 import os
+import re
 from pathlib import Path
 import selectors
 import stat
@@ -80,14 +81,19 @@ def bounded_command(argv,env,cwd):
         p.stdout.close()
 
 class PrivateZellij:
-    def __init__(self,binary,name,env,cwd,root,term):
+    def __init__(self,binary,name,env,cwd,root,term,*,daily=False):
         self.binary,self.name,self.env,self.cwd,self.term=binary,name,dict(env),cwd,term
         self.root=Path(root)
-        self.socket_dir=self.root/"zs"
+        self.daily=daily
+        self.client_id=None
+        self.client_pane=None
+        self.close_armed=None
+        self.socket_dir=(Path(env.get("ZELLIJ_SOCKET_DIR") or str(Path(env["XDG_RUNTIME_DIR"])/"zellij"))
+                         if daily else self.root/"zs")
         self.identity=self.socket_dir.stat()
         self.session_endpoint=None
         self.session_identity=None
-        if (self.env.get("ZELLIJ_SOCKET_DIR")!=str(self.socket_dir)
+        if ((not daily and self.env.get("ZELLIJ_SOCKET_DIR")!=str(self.socket_dir))
                 or not stat.S_ISDIR(self.identity.st_mode)
                 or self.identity.st_uid!=os.getuid()
                 or self.identity.st_mode&0o077):
@@ -121,10 +127,22 @@ class PrivateZellij:
             raise RuntimeError("Exact native session socket retired")
         return bounded_command([self.binary,"--session",self.name,"action",*args],self.env,self.cwd)
     def state(self):
-        try: return snapshot(json.loads(self.command("list-tabs","--state","--panes","--json")))
+        try:
+            if self.daily:
+                rows=self.command("list-clients").decode("utf-8").splitlines()
+                if len(rows)!=2 or rows[0].split()!=["CLIENT_ID","ZELLIJ_PANE_ID","RUNNING_COMMAND"]:
+                    raise RuntimeError("No unique daily client")
+                match=re.fullmatch(r"([0-9]{1,10})\s+((?:terminal|plugin)_[0-9]{1,10})\s+.*",rows[1])
+                if not match:raise RuntimeError("No exact daily client")
+                client=int(match[1])
+                if self.client_id is None:self.client_id=client
+                elif self.client_id!=client:raise RuntimeError("Daily client retired")
+                self.client_pane=match[2]
+            return snapshot(json.loads(self.command("list-tabs","--state","--panes","--json")))
         except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError):
             return empty()
     def select(self,target,expected):
+        if self.daily:self.close_armed=None
         before=self.state()
         if not before["available"]: return before
         try:
@@ -140,3 +158,91 @@ class PrivateZellij:
         if not after["available"] or after["active"]!=target:
             return empty("OUTCOME UNKNOWN")
         return after
+
+
+    def pane_geometry(self,tab):
+        rows=json.loads(self.command("list-panes","--json"))
+        if not isinstance(rows,list) or len(rows)>1024:raise ValueError("Invalid pane inventory")
+        result={}
+        for p in rows:
+            if p.get("tab_id")!=tab or not p.get("is_selectable") or p.get("is_suppressed"):continue
+            ident=("plugin_" if flag(p["is_plugin"]) else "terminal_")+str(integer(p["id"]))
+            if ident in result:raise ValueError("Duplicate pane identity")
+            result[ident]={"floating":flag(p["is_floating"]),
+                "geometry":tuple(integer(p[k],65535) for k in
+                ("pane_x","pane_y","pane_rows","pane_columns","pane_content_x","pane_content_y","pane_content_rows","pane_content_columns"))}
+        return result
+
+    def rename(self,expected,name):
+        before=self.state()
+        if not before["available"]:return before
+        if not self.daily or before["active"]!=expected:return {**before,"reason":"STALE"}
+        if (not isinstance(name,str) or not name.strip() or len(name.encode("utf-8"))>48
+                or any(ord(c)<32 or ord(c)==127 for c in name)):
+            return {**before,"reason":"REFUSED"}
+        try:
+            self.command("rename-tab-by-id",str(expected),name)
+            rows=json.loads(self.command("list-tabs","--state","--panes","--json"))
+            chosen=[r for r in rows if r.get("tab_id")==expected]
+            if len(chosen)!=1 or chosen[0].get("name")!=name:
+                return empty("OUTCOME UNKNOWN")
+            return snapshot(rows)
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+            return empty("OUTCOME UNKNOWN")
+
+    def operate(self,action,expected):
+        before=self.state()
+        if not before["available"]:return before
+        if not self.daily or before["active"]!=expected:
+            return {**before,"reason":"STALE"}
+        ids={r["id"] for r in before["tabs"]}
+        if action=="arm-close":
+            if len(ids)<2:return {**before,"reason":"REFUSED"}
+            self.close_armed=(expected,time.monotonic())
+            return before
+        if action=="close":
+            arm=self.close_armed;self.close_armed=None
+            if not arm or arm[0]!=expected or not .25<=time.monotonic()-arm[1]<=3.2:
+                return {**before,"reason":"REFUSED"}
+        else:self.close_armed=None
+        if action in ("frame","pin"):
+            try:
+                geometry=self.pane_geometry(expected)
+                pane=self.client_pane
+                if not geometry:return {**before,"reason":"REFUSED"}
+                if action=="pin":
+                    if pane not in geometry or not geometry[pane]["floating"]:
+                        return {**before,"reason":"REFUSED"}
+                    self.command("toggle-pane-pinned")
+                    after=self.state()
+                    # No native pinned flag is exposed by current Zellij:
+                    # command acknowledgement is not observed pin state.
+                    return {**after,"reason":"ACKNOWLEDGED"} if after["available"] and after["active"]==expected else empty("OUTCOME UNKNOWN")
+                self.command("toggle-pane-frames")
+                after=self.state()
+                actual=self.pane_geometry(expected)
+                return after if after["available"] and after["active"]==expected and actual.keys()==geometry.keys() and actual!=geometry else empty("OUTCOME UNKNOWN")
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+                return empty("OUTCOME UNKNOWN")
+        commands={"new":("new-tab",),"full":("toggle-fullscreen",),
+                  "float":(("toggle-floating-panes",)),
+                  "sync":("toggle-active-sync-tab",),
+                  "close":("close-tab-by-id",str(expected))}
+        if action not in commands or (action=="close" and len(ids)<2) or (action=="full" and before["panes"]<2):
+            return {**before,"reason":"REFUSED"}
+        try: self.command(*commands[action])
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+            return empty("OUTCOME UNKNOWN")
+        until=time.monotonic()+1.4
+        while time.monotonic()<until:
+            after=self.state()
+            if not after["available"]:return empty("OUTCOME UNKNOWN")
+            now={r["id"] for r in after["tabs"]}
+            if ((action=="new" and ids<now and len(now)==len(ids)+1 and after["active"] in now-ids)
+                    or (action=="close" and now==ids-{expected})
+                    or (action=="full" and after["active"]==expected and after["fullscreen"]!=before["fullscreen"])
+                    or (action=="float" and after["active"]==expected and after["floating"]!=before["floating"])
+                    or (action=="sync" and after["active"]==expected and after["sync"]!=before["sync"])):
+                return after
+            time.sleep(.05)
+        return empty("OUTCOME UNKNOWN")

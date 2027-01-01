@@ -47,7 +47,7 @@ ShellRoot {
         IpcHandler {
             target: "crtPreviewGeometry"
             function activate(token: string): bool {
-                if (Quickshell.env("PA_CRT_DAILY") === "1" || token !== previewControls.token) return false;
+                if (token !== previewControls.token || Quickshell.env("PA_CRT_DAILY") === "1" && Quickshell.env("PA_CRT_DAILY_FRESH") !== "1") return false;
                 previewControls.admitted=true;
                 return true;
             }
@@ -61,7 +61,8 @@ ShellRoot {
                     apertureWidth: host.apertureWidth, apertureHeight: host.apertureHeight,
                     deckWidth: host.width, deckHeight: host.deckHeight,
                     controlScale: deck.controlScale * host.fitScale, controlsClear: deck.fittedControlsClear,
-                    tabDialX: side.x + side.tabDialCenter().x * host.fitScale, tabDialY: side.y + side.tabDialCenter().y * host.fitScale});
+                    tabDialX: side.x + side.tabDialCenter().x * host.fitScale, tabDialY: side.y + side.tabDialCenter().y * host.fitScale,
+                    deckControls: deck.controlCenters().map(p=>({action:p.action,x:p.x*host.fitScale,y:deck.y+p.y*host.fitScale}))});
             }
         }
 
@@ -106,7 +107,7 @@ ShellRoot {
             scale: host.fitScale; transformOrigin: Item.TopLeft
             livePreview: true
             controlState: previewControls.state
-            requestBusy: previewControls.busy
+            requestBusy: previewControls.commandBusy
             onTabRequested: tabId => previewControls.select(tabId)
         }
         ReceiverDeck {
@@ -119,7 +120,14 @@ ShellRoot {
             scale: host.fitScale; transformOrigin: Item.TopLeft
             fittedFullWidthLayout: true
             livePreview: true
-            dailyControlUnavailable: Quickshell.env("PA_CRT_DAILY") === "1"
+            dailyControlUnavailable: Quickshell.env("PA_CRT_DAILY") === "1" && !previewControls.admitted
+            dailyTerminal: Quickshell.env("PA_CRT_DAILY") === "1"
+            dailyControls: dailyTerminal && previewControls.ready
+            commandResult: previewControls.lastCommandReason
+            requestBusy: previewControls.commandBusy
+            onControlRequested: action => previewControls.operate(action)
+            onRenameRequested: (id,name) => previewControls.rename(id,name)
+            onDetachRequested: previewControls.detach()
             controlState: previewControls.state
         }
     }
