@@ -10,13 +10,15 @@ ShellRoot {
         id: host
         title: (Quickshell.env("PA_CRT_DAILY") === "1" ? "Post Apollo CRT " : "Post-Apollo CRT Pilot ") + Quickshell.env("PA_CRT_PILOT_TOKEN")
         visible: true
-        implicitWidth: 1390
-        implicitHeight: 830
+        readonly property real fitScale: Math.max(0.55, Math.min(1,
+            (Number(Quickshell.env("PA_CRT_FIT_PERCENT")) || 100) / 100))
+        implicitWidth: Math.round(1390 * fitScale)
+        implicitHeight: Math.round(830 * fitScale)
         color: "transparent"
 
-        property int borderThickness: 30
-        property int sideWidth: 210
-        property int deckHeight: 220
+        property int borderThickness: Math.round(30 * fitScale)
+        property int sideWidth: Math.round(210 * fitScale)
+        property int deckHeight: Math.round(220 * fitScale)
         readonly property real frameWidth: Math.max(0, width - sideWidth)
         readonly property real frameHeight: Math.max(0, height - deckHeight)
         readonly property real apertureWidth: Math.max(0, frameWidth - 2 * borderThickness)
@@ -42,9 +44,9 @@ ShellRoot {
                 return JSON.stringify({width: host.width, height: host.height,
                     x: host.borderThickness, y: host.borderThickness,
                     apertureWidth: host.apertureWidth, apertureHeight: host.apertureHeight,
-                    deckWidth: deck.width, deckHeight: deck.height,
-                    controlScale: deck.controlScale, controlsClear: deck.fittedControlsClear,
-                    tabDialX: side.x + side.tabDialCenter().x, tabDialY: side.y + side.tabDialCenter().y});
+                    deckWidth: host.width, deckHeight: host.deckHeight,
+                    controlScale: deck.controlScale * host.fitScale, controlsClear: deck.fittedControlsClear,
+                    tabDialX: side.x + side.tabDialCenter().x * host.fitScale, tabDialY: side.y + side.tabDialCenter().y * host.fitScale});
             }
         }
 
@@ -52,8 +54,8 @@ ShellRoot {
         // the existing two physical panels receive pointer input. The glass
         // and bezel stay click-through; the full lower plastic is the deck.
         mask: Region {
-            item: side
-            Region { item: deck; intersection: Intersection.Combine }
+            item: sideInput
+            Region { item: deckInput; intersection: Intersection.Combine }
         }
 
         TvBezel {
@@ -77,10 +79,16 @@ ShellRoot {
             edge: "bottom"
         }
 
+        // Physical input bounds are expressed in window coordinates, not the
+        // unscaled logical control dimensions. The screen remains click-through.
+        Item { id: sideInput; x: host.frameWidth; y: 0; width: host.sideWidth; height: host.frameHeight }
+        Item { id: deckInput; x: 0; y: host.frameHeight; width: host.width; height: host.deckHeight }
+
         SidePanel {
             id: side
             x: host.frameWidth; y: 0
-            width: host.sideWidth; height: host.frameHeight
+            width: host.sideWidth / host.fitScale; height: host.frameHeight / host.fitScale
+            scale: host.fitScale; transformOrigin: Item.TopLeft
             livePreview: true
             controlState: previewControls.state
             requestBusy: previewControls.busy
@@ -92,7 +100,8 @@ ShellRoot {
             // The lower receiver is a single full-width chassis, including
             // the base beneath the right-hand control column. Its existing
             // hardware stays at the same capped physical controlScale.
-            width: host.width; height: host.deckHeight
+            width: host.width / host.fitScale; height: host.deckHeight / host.fitScale
+            scale: host.fitScale; transformOrigin: Item.TopLeft
             fittedFullWidthLayout: true
             livePreview: true
             dailyControlUnavailable: Quickshell.env("PA_CRT_DAILY") === "1"
