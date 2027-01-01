@@ -16,6 +16,7 @@ import tempfile
 import time
 
 from crt_zellij_control import PrivateZellij, empty
+from crt_pretty_kitty import select_kitty, compile_pipeline
 
 ROOT = Path(__file__).resolve().parent.parent
 WIDTH, HEIGHT = 1390, 830
@@ -211,7 +212,7 @@ def control_preview(token,target=None,expected=None):
     except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError):
         return empty()
 
-def launch(daily=False, reattach=None):
+def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, shader_disabled=False, shader_required=False):
     daily_policy=None
     if daily:
         spec=importlib.util.spec_from_file_location("crt_daily_policy",ROOT/"bin/crt-daily-policy.py")
@@ -247,8 +248,13 @@ def launch(daily=False, reattach=None):
                XDG_DATA_HOME=str(home/"data"),XDG_CACHE_HOME=str(home/"cache"),
                ZELLIJ_SOCKET_DIR=str(zsock),PA_CRT_PILOT_TOKEN=token,
                SHELL="/usr/bin/bash",HISTFILE="/dev/null")
-    q=shutil.which("qs"); kitty=shutil.which("kitty"); zellij=shutil.which("zellij")
-    if not all((q,kitty,zellij)): raise RuntimeError("Kitty, Quickshell, Zellij required")
+    q=shutil.which("qs"); zellij=shutil.which("zellij")
+    if not all((q,zellij)): raise RuntimeError("Quickshell and Zellij required")
+    kitty,pretty_args,shader_status=select_kitty(os.environ,env,binary=kitty_binary,
+        pretty_root=pretty_root,disabled=shader_disabled,required=shader_required)
+    if shader_required and not compile_pipeline(kitty,pretty_args,env):
+        raise RuntimeError("Pretty Kitty required, but the selected runtime could not compile its pipeline")
+    print(shader_status,flush=True)
     if len(str(path).encode())>=100 or len(str(zsock).encode())>=70:
         raise RuntimeError("Preview socket paths too long")
     qs=term=None
@@ -279,7 +285,8 @@ def launch(daily=False, reattach=None):
             # full-output preferred client size during tiled startup.
             if daily:
                 app="post-apollo-crt-daily-"+token
-                argv=daily_policy.terminal_argv(kitty,zellij,token,name,again,aw,ah,str(ROOT/"bin/crt-kitty-size-watch.py"))
+                argv=daily_policy.terminal_argv(kitty,zellij,token,name,again,aw,ah,
+                    str(ROOT/"bin/crt-kitty-size-watch.py"),pretty_args)
                 # GUI terminal output is never retained by this supervisor.
                 term=subprocess.Popen(argv,env=terminal_env,cwd=launch_cwd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
             else:
@@ -290,7 +297,7 @@ def launch(daily=False, reattach=None):
                     "-o",f"initial_window_width={aw}","-o",f"initial_window_height={ah}",
                     "-o","resize_in_steps=no","-o","hide_window_decorations=yes",
                     "-o",f"watcher={ROOT/'bin/crt-kitty-size-watch.py'}",
-                    zellij,"--session",name],
+                    *pretty_args,zellij,"--session",name],
                     env=env,cwd=home,stdout=klog,stderr=subprocess.STDOUT,start_new_session=True)
             term_id=wait_actor(term,"app_id",app,workspace)
             for attempt in range(2):
@@ -367,6 +374,26 @@ def launch(daily=False, reattach=None):
         except (OSError,RuntimeError,subprocess.SubprocessError): pass
         print(f"Daily CRT closed; session {name} retained; ordinary launcher unchanged." if daily else f"Preview closed; original launcher unchanged. Scratch: {state}",flush=True)
 
+def check_pretty_kitty(kitty_binary=None,pretty_root=None):
+    # Same runtime/pipeline selection as actual launch, with a disposable
+    # compiler cache and no Sway or Zellij session.
+    with tempfile.TemporaryDirectory(prefix="pa-crt-shader-check-") as d:
+        r=Path(d)
+        env=os.environ.copy()
+        for key,name in (("HOME","home"),("XDG_CONFIG_HOME","config"),
+                         ("XDG_DATA_HOME","data"),("XDG_CACHE_HOME","cache")):
+            p=r/name;p.mkdir(mode=0o700);env[key]=str(p)
+        try:
+            binary,options,status=select_kitty(os.environ,env,binary=kitty_binary,
+                pretty_root=pretty_root,required=True)
+        except RuntimeError as e:
+            print(str(e),flush=True);return 2
+        if not compile_pipeline(binary,options,env):
+            print("Pretty Kitty option accepted, but its offline shader compile did not verify.",flush=True)
+            return 2
+        print("Pretty Kitty pipeline parsed and compiled by the selected Kitty runtime; GPU display still unverified.",flush=True)
+        return 0
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     modes=parser.add_mutually_exclusive_group()
@@ -374,9 +401,18 @@ def main():
     modes.add_argument("--state",metavar="TOKEN")
     modes.add_argument("--select-tab",nargs=3,metavar=("TOKEN","TAB_ID","EXPECTED_ACTIVE_ID"))
     modes.add_argument("--daily",action="store_true",help="opt-in normal-user terminal; original launcher unchanged")
+    modes.add_argument("--check-pretty-kitty",action="store_true",help="offline native pipeline compile; do not open a window")
     parser.add_argument("--reattach",metavar="CRT_SESSION",help="reattach exact existing daily CRT session")
+    parser.add_argument("--kitty-binary",metavar="ABSOLUTE_PATH",help="explicit existing Kitty executable; no installation")
+    parser.add_argument("--pretty-kitty-root",metavar="ABSOLUTE_PATH",help="existing Pretty Kitty checkout or Kitty config root")
+    shader=parser.add_mutually_exclusive_group()
+    shader.add_argument("--no-pretty-kitty",action="store_true",help="keep original terminal settings without forcing Pretty Kitty")
+    shader.add_argument("--require-pretty-kitty",action="store_true",help="refuse launch if Pretty Kitty is unavailable")
     args=parser.parse_args()
     if args.reattach and not args.daily: parser.error("--reattach requires --daily")
+    if args.check_pretty_kitty:
+        if args.no_pretty_kitty: parser.error("--check-pretty-kitty cannot disable Pretty Kitty")
+        return check_pretty_kitty(args.kitty_binary,args.pretty_kitty_root)
     if args.close: close_preview(args.close)
     elif args.state: print(json.dumps(control_preview(args.state)))
     elif args.select_tab:
@@ -389,7 +425,9 @@ def main():
         def interrupted(_sig, _frame):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, interrupted)
-        try: launch(args.daily,args.reattach)
+        try: launch(args.daily,args.reattach,kitty_binary=args.kitty_binary,
+            pretty_root=args.pretty_kitty_root,shader_disabled=args.no_pretty_kitty,
+            shader_required=args.require_pretty_kitty)
         except KeyboardInterrupt: pass
     return 0
 

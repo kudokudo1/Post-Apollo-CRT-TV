@@ -127,3 +127,13 @@ exact Zellij/QML readback, keyboard focus receipt, preserved 1120×550 aperture,
 full-width lower chassis, unrelated window geometry, scoped close and workspace
 restoration. The live user SwayPX scene is not changed or automatically tested.
 The normal Zellij namespace and daily terminal are not attached by this preview.
+
+### Pretty Kitty shader
+
+The disposable preview uses the same optional, process-local Pretty Kitty
+pipeline selection as the daily opt-in CRT. See
+[Pretty Kitty optics](CRT-DAILY-TERMINAL.md#pretty-kitty-optics-same-kitty-surface)
+for capability checks, original source lookup, exact binary selection, and
+fallback. The historical geometry witnesses above were unshaded; the new
+official native offline compiler witness does not yet qualify displayed GPU
+pixels in a composed SwayPX session.
