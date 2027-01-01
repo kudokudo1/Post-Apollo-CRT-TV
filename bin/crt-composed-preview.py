@@ -82,7 +82,18 @@ def exact(child, key, value, workspace, expected_id=None):
     n,w=candidates[0]
     if w!=workspace or n.get("pid")!=child.pid or (
         expected_id is not None and n.get("id")!=expected_id):
-        raise RuntimeError("Preview actor changed native identity")
+        # Do not relax title/PID/workspace/container identity. A failure
+        # reports only the fields necessary to distinguish route from peer.
+        expected_pid = child.pid
+        observed_pid = n.get("pid")
+        mismatch = ("workspace" if w != workspace else "")
+        if observed_pid != expected_pid: mismatch += "+pid" if mismatch else "pid"
+        if expected_id is not None and n.get("id") != expected_id:
+            mismatch += "+container" if mismatch else "container"
+        raise RuntimeError("Preview actor changed native identity: " + json.dumps({
+            "mismatch": mismatch, "expected_pid": expected_pid,
+            "observed_pid": observed_pid, "expected_workspace": workspace,
+            "workspace_matches": w == workspace}, ensure_ascii=True, separators=(",", ":")))
     return n
 
 def wait_actor(child,key,value,workspace):
@@ -238,8 +249,8 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
     fitted_width, fitted_height, percent = fit_chassis(output)
     token=secrets.token_hex(8)
     name,again=daily_policy.daily_session(token,reattach) if daily else ("crt-"+token,False)
-    workspace=("crt-daily-" if daily else "crt-preview-")+token
-    if any(w["name"]==workspace for w in workspaces()):
+    workspace=prior["name"] if daily else "crt-preview-"+token
+    if not daily and any(w["name"]==workspace for w in workspaces()):
         raise RuntimeError("Preview workspace already exists")
     path=endpoint(token)
     state=Path(tempfile.mkdtemp(prefix="pa-crt-preview-"))
@@ -248,7 +259,7 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
         p.mkdir(mode=0o700)
     env=os.environ.copy()
     for key in list(env):
-        if key.startswith("ZELLIJ") or key in ("KITTY_LISTEN_ON","KITTY_WINDOW_ID","KITTY_PID","QS_CONFIG_PATH","QS_CONFIG_NAME"):
+        if key.startswith("ZELLIJ") or key in ("KITTY_LISTEN_ON","KITTY_WINDOW_ID","KITTY_PID","QS_CONFIG_PATH","QS_CONFIG_NAME","XDG_ACTIVATION_TOKEN","DESKTOP_STARTUP_ID"):
             env.pop(key,None)
     marker=state/"kitty-size-pending"
     marker.touch(mode=0o600,exist_ok=False)
@@ -268,6 +279,9 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
     qs=term=None
     env["PA_CRT_DAILY"]="1" if daily else "0"
     env["PA_CRT_FIT_PERCENT"]=str(percent)
+    # Match the native chassis size hints to the already computed viewport
+    # before its first map. Neither resize nor exact admission is relaxed.
+    env["PA_CRT_FIXED_APERTURE"]="1"
     if daily:
         terminal_env=daily_policy.daily_environment(os.environ,token,state)
         print("CRT daily requested session: "+name,flush=True)
@@ -275,7 +289,8 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
     control.bind(str(path)); os.chmod(path,0o600); control.listen(1); control.settimeout(.25)
     inode=path.lstat().st_ino
     try:
-        command("workspace "+quoted(workspace))
+        if not daily:
+            command("workspace "+quoted(workspace))
         if focused()["name"]!=workspace: raise RuntimeError("New workspace not focused")
         with (state/"chassis.log").open("wb") as qlog, (state/"kitty.log").open("wb") as klog:
             qs=subprocess.Popen([q,"--no-color","-p",str(ROOT/"ComposedChassis.qml")],
@@ -321,6 +336,15 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
                     break
             else:
                 raise RuntimeError("CRT pair did not settle: compositor or Kitty actual content disagrees")
+            if daily:
+                # The real Zellij process must see the *final* Kitty PTY size
+                # on startup, not the first compositor-wide tiled configure.
+                ready=state/"kitty-aperture-admitted"
+                tmp=state/"kitty-aperture-ready.tmp"
+                with tmp.open("x") as f:
+                    os.fchmod(f.fileno(),0o600)
+                    f.write(token)
+                os.replace(tmp,ready)
             marker.unlink()
             print(f"CRT aperture verified: {aw}x{ah} logical pixels; actual Kitty size receipt agrees.",flush=True)
             print("CRT daily session: "+name+"; close detaches without killing session." if daily else "CRT preview only. Independent windows; do not drag or resize yet.",flush=True)
@@ -383,7 +407,7 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
         control.close()
         if path.is_socket() and path.lstat().st_ino==inode: path.unlink()
         try:
-            if focused()["name"]==workspace:
+            if not daily and focused()["name"]==workspace:
                 command("workspace "+quoted(prior["name"]))
         except (OSError,RuntimeError,subprocess.SubprocessError): pass
         print(f"Daily CRT closed; session {name} retained; ordinary launcher unchanged." if daily else f"Preview closed; original launcher unchanged. Scratch: {state}",flush=True)

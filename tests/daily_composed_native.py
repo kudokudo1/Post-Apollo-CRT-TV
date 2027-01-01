@@ -2,7 +2,7 @@ import json, os, pathlib, re, subprocess as sp, time
 r=pathlib.Path(os.environ["XDG_RUNTIME_DIR"]).parent
 config=pathlib.Path(os.environ["XDG_CONFIG_HOME"]); (config/"kitty").mkdir(); (config/"zellij").mkdir()
 (config/"kitty/kitty.conf").write_text("font_size 15\nbackground #182a52\n")
-marker=r/"shell-proof"; shell=r/"test-shell"; shell.write_text("#!/bin/bash\nprintf \"%s\\n\" \"$PWD\" > "+str(marker)+"\nexec /bin/bash --noprofile --norc\n");shell.chmod(0o700)
+marker=r/"shell-proof"; first_size=r/"first-pty-size"; shell=r/"test-shell"; shell.write_text("#!/bin/bash\nstty size > "+str(first_size)+"\nprintf \"%s\\n\" \"$PWD\" > "+str(marker)+"\nexec /bin/bash --noprofile --norc\n");shell.chmod(0o700)
 (config/"zellij/config.kdl").write_text("default_shell \""+str(shell)+"\"\nshow_startup_tips false\n")
 cwd=r/"project";cwd.mkdir(); env=os.environ.copy(); env["SHELL"]=str(shell);env["ZELLIJ_SOCKET_DIR"]=str(r/"zs");pathlib.Path(env["ZELLIJ_SOCKET_DIR"]).mkdir()
 script="/tmp/crt-policy/bin/crt-composed-preview.py"
@@ -37,6 +37,12 @@ try:
                 else:raise AssertionError(logfile.read_text())
                 session=name.group(1); token=token.group(1); assert not previous or previous==session
                 assert marker.read_text().strip()==str(cwd)
+                assert [w["name"] for w in msg("-t","get_workspaces") if w["focused"]]==[orig_ws]
+                assert not any(w["name"].startswith("crt-daily-") for w in msg("-t","get_workspaces"))
+                panes=json.loads(sp.check_output(["/tmp/zellij","--session",session,"action","list-panes","--json"],env=env))
+                terminals=[p for p in panes if not p["is_plugin"] and not p["is_suppressed"]]
+                assert len(terminals)==1
+                assert tuple(map(int,first_size.read_text().split()))==(terminals[0]["pane_content_rows"],terminals[0]["pane_content_columns"])
                 ns=nodes();term=[n for n in ns if n.get("app_id")=="post-apollo-crt-daily-"+token];host=[n for n in ns if n.get("name")=="Post Apollo CRT "+token];assert len(term)==len(host)==1
                 t,h=term[0],host[0];assert t["focused"] and tuple(t["rect"][k] for k in ("x","y","width","height"))==(h["rect"]["x"]+inset,h["rect"]["y"]+inset,*aperture)
                 assert tuple(h["window_rect"][k] for k in ("width","height"))==size
