@@ -268,6 +268,9 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
     qs=term=None
     env["PA_CRT_DAILY"]="1" if daily else "0"
     env["PA_CRT_FIT_PERCENT"]=str(percent)
+    # Match the native chassis size hints to the already computed viewport
+    # before its first map. Neither resize nor exact admission is relaxed.
+    env["PA_CRT_FIXED_APERTURE"]="1"
     if daily:
         terminal_env=daily_policy.daily_environment(os.environ,token,state)
         print("CRT daily requested session: "+name,flush=True)
