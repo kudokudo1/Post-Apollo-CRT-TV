@@ -37,7 +37,7 @@ def daily_environment(inherited, token, state):
     return env
 
 
-def terminal_argv(kitty, zellij, token, session, reattach, width, height, watcher):
+def terminal_argv(kitty, zellij, token, session, reattach, width, height, watcher, pretty_args=()):
     """Normal Kitty config; scoped native fit overrides only.
 
     Initial new session has a fresh opaque name, explicit reattach never silently
@@ -54,4 +54,4 @@ def terminal_argv(kitty, zellij, token, session, reattach, width, height, watche
             "--title", "Post Apollo CRT", "-o", "linux_display_server=wayland",
             "-o", "remember_window_size=no", "-o", f"initial_window_width={width}",
             "-o", f"initial_window_height={height}", "-o", "resize_in_steps=no",
-            "-o", "hide_window_decorations=yes", "-o", f"watcher={watcher}", *client_args]
+            "-o", "hide_window_decorations=yes", "-o", f"watcher={watcher}", *pretty_args, *client_args]

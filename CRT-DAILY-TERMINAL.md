@@ -59,3 +59,57 @@ without restarting that shell, unchanged unrelated window and workspace restorat
 No production terminal contents, real user cwd/config, live surface or existing
 Zellij session are inspected or altered. SwayPX-specific native grouping remains
 unqualified here.
+
+## Pretty Kitty optics (same Kitty surface)
+
+The CRT launcher now requests the original
+[Post-Apollo-Pretty-Kitty](https://github.com/kudokudo1/Post-Apollo-Pretty-Kitty)
+`shaders/metapollo-crt.pipeline` and its adjacent Slang passes for this
+particular Kitty process. It does not duplicate their code or assets, modify
+the ordinary configuration, install a runtime, or start a second visual
+overlay. The source owner retains its license and shader tuning. Daily CRT
+continues to read the normal Kitty config and run the exact requested Zellij
+session; the disposable preview continues to use its own HOME and socket.
+
+The default source lookup uses `KITTY_CONFIG_DIRECTORY`, then
+`XDG_CONFIG_HOME/kitty`, then `~/.config/kitty`. An existing separate Pretty
+Kitty checkout may be specified with `--pretty-kitty-root /absolute/path`.
+Kitty's actual custom-shader option and Slang compiler are capability-checked
+before UI startup. The normal PATH executable is preferred if capable; the
+official portable installation at `~/.local/kitty.app/bin/kitty` may be used
+if it is already installed and capable. An exact existing binary can be
+selected with `--kitty-binary /absolute/path/to/kitty`. Nothing is installed
+or upgraded by the CRT launcher.
+
+An explicit non-GUI check uses the selected Kitty's own pipeline parser and
+Slang compiler with an isolated temporary cache:
+
+```sh
+./bin/post-apollo-crt-terminal --check-pretty-kitty
+```
+
+A successful check proves compilation, not GPU display. To insist on the
+shader before opening the CRT (including an offline compiler preflight):
+
+```sh
+./bin/post-apollo-crt-terminal --require-pretty-kitty
+```
+
+If normal launch cannot find the original complete pipeline, a compatible
+Kitty (upstream custom shaders start at 0.49), or its Slang compiler, it reports
+the limitation and retains the original terminal behavior. Pass
+`--no-pretty-kitty` to prevent the launcher from forcing the Pretty Kitty
+override, preserving the underlying normal configuration. There is no automatic
+relaunch or daily session replacement if a later GPU initialization fails;
+the existing exact-session reattach remains the recovery route. The same
+options and `--check-pretty-kitty` work with
+`python3 bin/crt-composed-preview.py` for the isolated preview.
+
+Validation: original Pretty Kitty pipeline at repository checkpoint
+`2b7da0140b2b68889619b01d06f8740967abbde5` (pipeline blob
+`0504b753e3dfece24072fd6de1be263cc3580533`) parsed and compiled through the
+actual official Kitty 0.51.1 runtime. The host's currently observed Kitty
+0.47.1 and 0.48.2 do not expose the option; upgrading or providing a compatible
+runtime is a separate operator decision. Full GPU pixel qualification was
+blocked by the private cloud display's socket restrictions. No live user
+terminal, shader settings or session data were touched.
