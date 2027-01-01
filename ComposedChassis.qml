@@ -47,12 +47,16 @@ ShellRoot {
         IpcHandler {
             target: "crtPreviewGeometry"
             function activate(token: string): bool {
-                if (token !== previewControls.token || Quickshell.env("PA_CRT_DAILY") === "1" && Quickshell.env("PA_CRT_DAILY_FRESH") !== "1") return false;
+                if (token !== previewControls.token || Quickshell.env("PA_CRT_DAILY") === "1" && Quickshell.env("PA_CRT_DAILY_NATIVE_BINDING") !== "1") return false;
                 previewControls.admitted=true;
                 return true;
             }
             function controlState(token: string): string {
                 return token === previewControls.token ? JSON.stringify(previewControls.state) : "";
+            }
+            function controlStatus(token: string): string {
+                if(token!==previewControls.token)return "";
+                return JSON.stringify({commandBusy:previewControls.commandBusy,ready:previewControls.ready});
             }
             function aperture(token: string): string {
                 if (token !== Quickshell.env("PA_CRT_PILOT_TOKEN")) return "";

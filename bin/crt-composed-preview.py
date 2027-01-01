@@ -278,7 +278,7 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
         raise RuntimeError("Preview socket paths too long")
     qs=term=None
     env["PA_CRT_DAILY"]="1" if daily else "0"
-    env["PA_CRT_DAILY_FRESH"]="1" if daily and not again else "0"
+    env["PA_CRT_DAILY_NATIVE_BINDING"]="1" if daily else "0"
     env["PA_CRT_FIT_PERCENT"]=str(percent)
     # Match the native chassis size hints to the already computed viewport
     # before its first map. Neither resize nor exact admission is relaxed.
@@ -357,18 +357,18 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
             # recurring compositor geometry polling or background writes.
             zowner=None
             if daily:
-                if not again:
-                    try:
-                        until=time.monotonic()+5
-                        while time.monotonic()<until:
-                            try:
+                try:
+                    until=time.monotonic()+5
+                    while time.monotonic()<until:
+                        try:
+                            if zowner is None:
                                 zowner=PrivateZellij(zellij,name,terminal_env,launch_cwd,state,term,daily=True)
-                                if zowner.state()["available"]:break
-                            except (OSError,ValueError,RuntimeError): pass
-                            zowner=None
-                            time.sleep(.1)
-                    except (OSError,ValueError,RuntimeError):zowner=None
-                print("Daily chassis controls "+("admitted for exact new session." if zowner else "unavailable; use terminal keyboard."),flush=True)
+                            if zowner.state()["available"]:break
+                        except (OSError,ValueError,RuntimeError): pass
+                        time.sleep(.1)
+                    else:zowner=None
+                except (OSError,ValueError,RuntimeError):zowner=None
+                print("Daily chassis controls "+("admitted for exact native terminal client." if zowner else "unavailable; use terminal keyboard."),flush=True)
             else:
                 zowner=PrivateZellij(zellij,name,env,home,state,term)
             if zowner:
