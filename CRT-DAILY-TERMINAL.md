@@ -182,3 +182,35 @@ acknowledgement, TAB, deliberate CLOSE, and EJECT. Separate actual extra-client
 test proves mutations blocked, exact tab count unchanged, and only original
 client recovers. Run the same private fixture with `--extra-client` for that
 negative path. First-PTY gate is unchanged.
+
+
+## Native auto-tiling
+
+A compatible SwayPX compositor advertises the explicit `stage_director_crt
+capability` command. The daily launcher admits its already mapped, exact
+owned native chassis and Kitty into one compositor-native tiling container.
+It does not move any other window or create a temporary workspace. The real
+Kitty still owns the Pretty Kitty shader and Zellij; the actual GUI chassis
+is resized proportionally to the compositor-assigned outer tile. The original
+first-PTY gate remains mandatory until the exact host/group and guest content
+rectangles, actual Kitty receipt and QML aperture agree. Subsequent normal
+Sway tiling, monitor movement and resize belong to the compositor, not a
+polling userspace geometry follower. The existing fixed floating launcher is
+an explicit compatibility fallback only on an older compositor.
+
+The owned daily tab controls continue to verify the exact Zellij peer. A
+just-completed CLI action can temporarily leave a second short-lived socket
+peer during disconnect. Only bounded readback is retried until the same
+original client is exclusive again; mutation requests are never replayed.
+
+Private actual SwayPX native test (use the companion native tile build,
+original shader source and supported actual Kitty/Zellij/autotiling):
+
+`PA_CRT_PRIVATE=HEADLESS_ONLY python3 tests/native_crt_tiling.py --sway /absolute/sway --kitty /absolute/kitty --zellij /absolute/zellij --autotiling /absolute/autotiling --pretty-root /absolute/pretty-kitty --render-device /dev/dri/renderD128 --artifacts /absolute/new/private-directory`
+
+Use a network-isolated private environment with no live display/IPC
+variables. Both outputs verify two distinct real CRT units and an ordinary
+neighbor; first/final PTY agreement, actual compact pointer NEW/CLOSE, exact
+guest-targeted group move to the other monitor, continued controls there,
+and retained-session reattach. The native compositor change is separately
+reviewable; no live install or compositor restart is implied.

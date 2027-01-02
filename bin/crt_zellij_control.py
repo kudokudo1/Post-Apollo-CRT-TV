@@ -190,6 +190,21 @@ class PrivateZellij:
             return snapshot(json.loads(self.command("list-tabs","--state","--panes","--json")))
         except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError):
             return empty()
+    def verified_state(self,predicate,seconds=2.5):
+        # A just-completed CLI command can leave a short-lived native peer
+        # during disconnect. Never relax custody or replay the action:
+        # independently retry only readback of the original pinned client.
+        deadline=time.monotonic()+seconds
+        while time.monotonic()<deadline:
+            after=self.state()
+            if after["available"]:
+                try:
+                    if predicate(after):return after
+                except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.SubprocessError):
+                    pass
+            time.sleep(.05)
+        return empty("OUTCOME UNKNOWN")
+
     def select(self,target,expected):
         if self.daily:self.close_armed=None
         before=self.state()
@@ -203,10 +218,7 @@ class PrivateZellij:
         try: self.command("go-to-tab-by-id",str(target))
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
             return empty("OUTCOME UNKNOWN")
-        after=self.state()
-        if not after["available"] or after["active"]!=target:
-            return empty("OUTCOME UNKNOWN")
-        return after
+        return self.verified_state(lambda after:after["active"]==target)
 
 
     def pane_geometry(self,tab):
@@ -231,11 +243,12 @@ class PrivateZellij:
             return {**before,"reason":"REFUSED"}
         try:
             self.command("rename-tab-by-id",str(expected),name)
-            rows=json.loads(self.command("list-tabs","--state","--panes","--json"))
-            chosen=[r for r in rows if r.get("tab_id")==expected]
-            if len(chosen)!=1 or chosen[0].get("name")!=name:
-                return empty("OUTCOME UNKNOWN")
-            return snapshot(rows)
+            def renamed(after):
+                if after["active"]!=expected:return False
+                rows=json.loads(self.command("list-tabs","--state","--panes","--json"))
+                chosen=[r for r in rows if r.get("tab_id")==expected]
+                return len(chosen)==1 and chosen[0].get("name")==name
+            return self.verified_state(renamed)
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
             return empty("OUTCOME UNKNOWN")
 
@@ -263,14 +276,16 @@ class PrivateZellij:
                     if pane not in geometry or not geometry[pane]["floating"]:
                         return {**before,"reason":"REFUSED"}
                     self.command("toggle-pane-pinned")
-                    after=self.state()
+                    after=self.verified_state(lambda readback:readback["active"]==expected)
                     # No native pinned flag is exposed by current Zellij:
                     # command acknowledgement is not observed pin state.
-                    return {**after,"reason":"ACKNOWLEDGED"} if after["available"] and after["active"]==expected else empty("OUTCOME UNKNOWN")
+                    return {**after,"reason":"ACKNOWLEDGED"} if after["available"] else after
                 self.command("toggle-pane-frames")
-                after=self.state()
-                actual=self.pane_geometry(expected)
-                return after if after["available"] and after["active"]==expected and actual.keys()==geometry.keys() and actual!=geometry else empty("OUTCOME UNKNOWN")
+                def changed(after):
+                    if after["active"]!=expected:return False
+                    actual=self.pane_geometry(expected)
+                    return actual.keys()==geometry.keys() and actual!=geometry
+                return self.verified_state(changed)
             except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
                 return empty("OUTCOME UNKNOWN")
         commands={"new":("new-tab",),"full":("toggle-fullscreen",),
@@ -282,16 +297,11 @@ class PrivateZellij:
         try: self.command(*commands[action])
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
             return empty("OUTCOME UNKNOWN")
-        until=time.monotonic()+1.4
-        while time.monotonic()<until:
-            after=self.state()
-            if not after["available"]:return empty("OUTCOME UNKNOWN")
+        def changed(after):
             now={r["id"] for r in after["tabs"]}
-            if ((action=="new" and ids<now and len(now)==len(ids)+1 and after["active"] in now-ids)
+            return ((action=="new" and ids<now and len(now)==len(ids)+1 and after["active"] in now-ids)
                     or (action=="close" and now==ids-{expected})
                     or (action=="full" and after["active"]==expected and after["fullscreen"]!=before["fullscreen"])
                     or (action=="float" and after["active"]==expected and after["floating"]!=before["floating"])
-                    or (action=="sync" and after["active"]==expected and after["sync"]!=before["sync"])):
-                return after
-            time.sleep(.05)
-        return empty("OUTCOME UNKNOWN")
+                    or (action=="sync" and after["active"]==expected and after["sync"]!=before["sync"]))
+        return self.verified_state(changed)
