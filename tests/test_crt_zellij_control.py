@@ -64,6 +64,14 @@ class Tests(unittest.TestCase):
         f.clients=b"CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n2 terminal_8 y\n"
         self.assertFalse(f.state()["available"])
 
+    def test_mutation_readback_waits_without_replaying(self):
+        f=FakeDaily()
+        before=control.snapshot([row(12,0,True)])
+        after=control.snapshot([row(12,0),row(29,1,True)])
+        with patch.object(f,"state",side_effect=[before,control.empty(),after]), patch.object(f,"command",return_value=b"") as command:
+            self.assertEqual(f.operate("new",12),after)
+            command.assert_called_once_with("new-tab")
+
     def test_daily_rename_exact_and_private(self):
         f=FakeDaily()
         self.assertEqual(f.rename(29,"test")["reason"],"STALE")

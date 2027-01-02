@@ -80,13 +80,13 @@ def exact(child, key, value, workspace, expected_id=None):
     if not candidates: return None
     if len(candidates)!=1: raise RuntimeError("Ambiguous preview actor")
     n,w=candidates[0]
-    if w!=workspace or n.get("pid")!=child.pid or (
+    if (workspace is not None and w!=workspace) or n.get("pid")!=child.pid or (
         expected_id is not None and n.get("id")!=expected_id):
         # Do not relax title/PID/workspace/container identity. A failure
         # reports only the fields necessary to distinguish route from peer.
         expected_pid = child.pid
         observed_pid = n.get("pid")
-        mismatch = ("workspace" if w != workspace else "")
+        mismatch = ("workspace" if workspace is not None and w != workspace else "")
         if observed_pid != expected_pid: mismatch += "+pid" if mismatch else "pid"
         if expected_id is not None and n.get("id") != expected_id:
             mismatch += "+container" if mismatch else "container"
@@ -192,6 +192,58 @@ def pair_settled(qs,term,host_title,app,workspace,host_id,term_id,host_geometry,
         time.sleep(.10)
     return False
 
+
+def native_tile_available():
+    try:
+        result=ipc("stage_director_crt capability")
+        return isinstance(result,list) and len(result)==1 and result[0].get("success") is True
+    except (OSError,RuntimeError,subprocess.SubprocessError,ValueError):
+        return False
+
+def tiled_aperture(w,h):
+    percent=max(1,min(100,w*100//WIDTH,h*100//HEIGHT))
+    inset=(30*percent+50)//100
+    return inset,inset,max(1,w-(210*percent+50)//100-2*inset),max(1,h-(220*percent+50)//100-2*inset)
+
+def tile_parent(host_id,term_id):
+    found=[]
+    for n,w in walk(ipc("-t","get_tree")):
+        children=n.get("nodes",[])
+        if n.get("type")=="con" and len(children)==2 and [c.get("id") for c in children]==[host_id,term_id]:
+            if not n.get("floating_nodes"):found.append((n,w))
+    return found[0] if len(found)==1 else (None,None)
+
+def wait_tiled_host(qs,title,workspace,host_id):
+    until=time.monotonic()+6
+    while time.monotonic()<until:
+        n=exact(qs,"name",title,workspace,host_id)
+        if n:
+            x,y,w,h=rect(n)
+            if w>80 and h>80 and fitted(n,(x,y,w,h)):
+                return (x,y,w,h)
+        time.sleep(.10)
+    raise RuntimeError("CRT tiled host did not settle")
+
+def native_pair_settled(q,qs,term,title,app,workspace,host_id,term_id,state,token,env,home):
+    until=time.monotonic()+12
+    stable=None;previous=None
+    while time.monotonic()<until:
+        host=exact(qs,"name",title,workspace,host_id)
+        guest=exact(term,"app_id",app,workspace,term_id)
+        group,w=tile_parent(host_id,term_id)
+        if host and guest and group and w==workspace:
+            x,y,hw,hh=rect(host);ax,ay,aw,ah=tiled_aperture(hw,hh)
+            hg=(x,y,hw,hh);tg=(x+ax,y+ay,aw,ah)
+            if (rect(group)==hg and fitted(host,hg) and fitted(guest,tg)
+                    and kitty_size_receipt(state,token,term,(aw,ah))):
+                if previous!=(hg,tg):previous=(hg,tg);stable=time.monotonic()
+                elif stable is not None and time.monotonic()-stable>.9:
+                    if aperture(q,qs,token,env,home,(hw,hh))==(ax,ay,aw,ah):
+                        return hg,tg
+            else:stable=None;previous=None
+        time.sleep(.10)
+    raise RuntimeError("Native CRT tile/aperture did not settle exact content")
+
 def stop_child(child):
     if child is None or child.poll() is not None: return
     child.terminate()
@@ -206,7 +258,7 @@ def request_preview(token, request):
     if not stat.S_ISSOCK(s.st_mode) or s.st_uid!=UID:
         raise RuntimeError("Not an owned preview close endpoint")
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as conn:
-        conn.settimeout(5 if request!=b"close\n" else 3)
+        conn.settimeout(8 if request!=b"close\n" else 3)
         conn.connect(str(path)); conn.sendall(request)
         result=bytearray()
         while b"\n" not in result:
@@ -246,7 +298,9 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
         raise RuntimeError("Run from a Wayland Sway/SwayPX session")
     prior=focused()
     output=prior["rect"]
+    native_tile=daily and native_tile_available()
     fitted_width, fitted_height, percent = fit_chassis(output)
+    if daily:print("CRT native tiled layout" if native_tile else "CRT fixed floating compatibility layout",flush=True)
     token=secrets.token_hex(8)
     name,again=daily_policy.daily_session(token,reattach) if daily else ("crt-"+token,False)
     workspace=prior["name"] if daily else "crt-preview-"+token
@@ -282,7 +336,8 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
     env["PA_CRT_FIT_PERCENT"]=str(percent)
     # Match the native chassis size hints to the already computed viewport
     # before its first map. Neither resize nor exact admission is relaxed.
-    env["PA_CRT_FIXED_APERTURE"]="1"
+    env["PA_CRT_FIXED_APERTURE"]="0" if native_tile else "1"
+    env["PA_CRT_NATIVE_TILE"]="1" if native_tile else "0"
     if daily:
         terminal_env=daily_policy.daily_environment(os.environ,token,state)
         print("CRT daily requested session: "+name,flush=True)
@@ -304,10 +359,15 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
             current=focused()["rect"]
             if current!=output:
                 raise RuntimeError("Usable output changed during CRT admission")
-            x=output["x"]+(output["width"]-fitted_width)//2
-            y=output["y"]+(output["height"]-fitted_height)//2
-            hg=(x,y,fitted_width,fitted_height)
-            place(qs,"name",host_title,workspace,host_id,hg)
+            if native_tile:
+                command(f"[con_id={host_id}] floating disable, border none")
+                hg=wait_tiled_host(qs,host_title,workspace,host_id)
+                x,y,_,_=hg
+            else:
+                x=output["x"]+(output["width"]-fitted_width)//2
+                y=output["y"]+(output["height"]-fitted_height)//2
+                hg=(x,y,fitted_width,fitted_height)
+                place(qs,"name",host_title,workspace,host_id,hg)
             ax,ay,aw,ah=aperture(q,qs,token,env,home,hg[2:])
             tg=(x+ax,y+ay,aw,ah)
             # Give Kitty the aperture size before mapping. Actual placement is
@@ -330,13 +390,19 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
                     *pretty_args,zellij,"--session",name],
                     env=env,cwd=home,stdout=klog,stderr=subprocess.STDOUT,start_new_session=True)
             term_id=wait_actor(term,"app_id",app,workspace)
-            for attempt in range(2):
-                place(term,"app_id",app,workspace,term_id,tg)
-                command(f"[con_id={term_id}] focus")
-                if pair_settled(qs,term,host_title,app,workspace,host_id,term_id,hg,tg,state,token):
-                    break
+            if native_tile:
+                command(f"stage_director_crt pair {token} {host_id} {term_id} {qs.pid} {term.pid}")
+                hg,tg=native_pair_settled(q,qs,term,host_title,app,workspace,host_id,term_id,state,token,env,home)
+                aw,ah=tg[2:]
+                print("CRT native tile admitted; one ordinary layout unit.",flush=True)
             else:
-                raise RuntimeError("CRT pair did not settle: compositor or Kitty actual content disagrees")
+                for attempt in range(2):
+                    place(term,"app_id",app,workspace,term_id,tg)
+                    command(f"[con_id={term_id}] focus")
+                    if pair_settled(qs,term,host_title,app,workspace,host_id,term_id,hg,tg,state,token):
+                        break
+                else:
+                    raise RuntimeError("CRT pair did not settle: compositor or Kitty actual content disagrees")
             if daily:
                 # The real Zellij process must see the *final* Kitty PTY size
                 # on startup, not the first compositor-wide tiled configure.
@@ -349,7 +415,7 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
             marker.unlink()
             print(f"CRT aperture verified: {aw}x{ah} logical pixels; actual Kitty size receipt agrees.",flush=True)
             print("CRT daily session: "+name+"; close detaches without killing session." if daily else "CRT preview only. Independent windows; do not drag or resize yet.",flush=True)
-            if daily: print("Independent windows: do not drag or resize yet; ordinary launcher unchanged.",flush=True)
+            if daily and not native_tile: print("Independent windows: do not drag or resize yet; ordinary launcher unchanged.",flush=True)
             print(f"Close either preview window, Ctrl+C in the launch terminal, or run:\n  python3 {__file__} --close {token}",flush=True)
             if not daily: print(f"Private preview home retained on exit: {home}",flush=True)
             # One bounded state/selection owner for the existing private session.
@@ -407,8 +473,12 @@ def launch(daily=False, reattach=None, *, kitty_binary=None, pretty_root=None, s
                             # Deliberate exact dial selection returns keyboard
                             # focus to its own Kitty only on this workspace.
                             if ((match or operation or rename) and result.get("available") and result.get("reason") in ("READY","ACKNOWLEDGED")
-                                    and (not match or result.get("active")==int(match[1])) and focused()["name"]==workspace
-                                    and exact(term,"app_id",app,workspace,term_id) is not None):
+                                    and (not match or result.get("active")==int(match[1]))
+                                    and ((native_tile and tile_parent(host_id,term_id)[1]==focused()["name"]
+                                          and exact(qs,"name",host_title,None,host_id) is not None
+                                          and exact(term,"app_id",app,None,term_id) is not None)
+                                         or (not native_tile and focused()["name"]==workspace
+                                             and exact(term,"app_id",app,workspace,term_id) is not None))):
                                 command(f"[con_id={term_id}] focus")
                         conn.sendall(json.dumps(result,separators=(",",":")).encode("ascii")+b"\n")
                     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
